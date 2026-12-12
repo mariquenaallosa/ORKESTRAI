@@ -7,10 +7,13 @@ from httpx2 import ASGITransport, AsyncClient
 from app import main
 
 
-def post_workflow():
+def post_workflow(*, raise_app_exceptions=True):
     async def request():
         async with AsyncClient(
-            transport=ASGITransport(app=main.app), base_url="http://testserver"
+            transport=ASGITransport(
+                app=main.app, raise_app_exceptions=raise_app_exceptions
+            ),
+            base_url="http://testserver",
         ) as client:
             return await client.post(
                 "/workflows/copy-review/runs",
@@ -98,7 +101,9 @@ def test_ollama_workflow_passes_the_draft_and_stops_on_failure(
         ]
     else:
         assert len(prompts) == 2
-        assert "Coffee, freshly brewed." in prompts[1]["prompt"]
+        assert prompts[1]["prompt"] == (
+            "Brief:\nWrite a coffee ad.\n\nDraft:\nCoffee, freshly brewed."
+        )
         assert prompts[1]["system"] != prompts[0]["system"]
         assert run["steps"][0] == {
             "agent": "copywriter",
@@ -111,3 +116,20 @@ def test_ollama_workflow_passes_the_draft_and_stops_on_failure(
             "output": None if fail_on_call else "Clear and short.",
         }
     assert_saved(tmp_path, run)
+
+
+def test_workflow_does_not_publish_partial_json_on_write_failure(tmp_path, monkeypatch):
+    monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
+    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
+    with monkeypatch.context() as write_failure:
+
+        def fail_after_partial_write(_artifact, file, **_kwargs):
+            file.write('{"run_id":')
+            file.flush()
+            raise OSError("simulated disk write failure")
+
+        write_failure.setattr(main.json, "dump", fail_after_partial_write)
+        response = post_workflow(raise_app_exceptions=False)
+
+    assert response.status_code == 500
+    assert list(tmp_path.iterdir()) == []

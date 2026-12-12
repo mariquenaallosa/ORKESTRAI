@@ -82,4 +82,5 @@ workflow step; the standalone copywriter endpoint is unchanged.
   `skipped`. If the reviewer failed, the completed draft is still included.
 
 Both outcomes are saved locally as `backend/data/workflows/<run_id>.json`.
+The final filename only appears after the JSON has been written completely.
 Without Ollama enabled, both steps return labeled sample text.

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from fastapi import FastAPI, HTTPException, Response
 
@@ -56,8 +57,14 @@ async def create_copy_review_run(
     run = await run_copy_review(request.brief)
     WORKFLOW_RUNS_DIR.mkdir(parents=True, exist_ok=True)
     artifact = {**run.model_dump(mode="json"), "brief": request.brief}
-    with (WORKFLOW_RUNS_DIR / f"{run.run_id}.json").open("x", encoding="utf-8") as file:
+    artifact_path = WORKFLOW_RUNS_DIR / f"{run.run_id}.json"
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=WORKFLOW_RUNS_DIR, delete_on_close=False
+    ) as file:
         json.dump(artifact, file, ensure_ascii=False)
+        file.close()
+        # Publish the complete file without overwriting an existing run.
+        artifact_path.hardlink_to(file.name)
     if run.status == "failed":
         response.status_code = 502
     return run
