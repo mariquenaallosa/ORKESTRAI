@@ -34,7 +34,8 @@ See [development status](docs/DEVELOPMENT_STATUS.md) for the current scope.
 
 ## Try the simulated copywriter
 
-In Swagger UI, use `POST /agents/copywriter/runs` with:
+In Swagger UI, use `GET /agents` to list the locally registered agents and their providers.
+Then try `POST /agents/copywriter/runs` with:
 
 ```json
 {"brief": "Write a launch post for a coffee subscription."}
@@ -47,3 +48,24 @@ draft, run ID, and completion event. This directory is ignored by Git. Use
 non-sensitive sample briefs if other people have access to the machine.
 
 The adapter does not call a model, use credentials, or send data externally.
+
+## Use the local Ollama provider
+
+Start Ollama on the same machine and check that `ollama list` includes
+`llama3.2:3b`. This adapter only targets that model at
+`http://127.0.0.1:11434`; it does not pull models or require an API key.
+
+From `backend/`, copy the tracked example to a local `.env` if you do not
+already have one, then start the API:
+
+```sh
+test -e .env || cp .env.example .env
+uv run --locked --env-file .env uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Keep local settings in `.env` (ignored by Git), not in the example.
+
+`GET /agents` now shows `ollama`. Send the same copywriter request as above:
+the brief goes to the local Ollama service and the generated draft is saved
+locally. If generation fails, the API returns `502` and saves no result.
+Set `ORKESTRAI_PROVIDER=simulated` in `.env` and restart to use the simulator.

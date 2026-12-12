@@ -12,5 +12,10 @@ fixed draft explicitly labeled as simulated. Successful runs keep the brief,
 result, and completion event in a local JSON artifact. See the
 [README](../README.md#try-the-simulated-copywriter) to try it.
 
-A live provider, an agent registry, and workflow orchestration are not
-implemented. Live provider integration requires separate authorization.
+The static agent registry lists the copywriter through `GET /agents` and
+provides the handler used to execute it. Agents cannot be added at runtime.
+
+The simulator is still the default. The opt-in Ollama adapter uses the locally
+installed `llama3.2:3b` model over loopback and records successful drafts in
+the same artifact format. Cloud providers and workflow orchestration are not
+implemented.

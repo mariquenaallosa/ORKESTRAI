@@ -3,5 +3,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .env
+.env.*
+!/backend/.env.example
 
 /backend/data/
