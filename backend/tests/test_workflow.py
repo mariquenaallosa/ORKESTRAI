@@ -195,3 +195,58 @@ def get_workflow(run_id):
             return await client.get(f"/workflows/copy-review/runs/{run_id}")
 
     return asyncio.run(request())
+
+
+def list_workflows():
+    async def request():
+        async with AsyncClient(
+            transport=ASGITransport(app=main.app), base_url="http://testserver"
+        ) as client:
+            return await client.get("/workflows/copy-review/runs")
+
+    return asyncio.run(request())
+
+
+def test_lists_saved_workflows_without_including_content(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
+    summaries = [
+        {
+            "run_id": "00000000-0000-4000-8000-000000000001",
+            "status": "completed",
+            "provider": "simulated",
+        },
+        {
+            "run_id": "00000000-0000-4000-8000-000000000002",
+            "status": "failed",
+            "provider": "ollama",
+        },
+    ]
+    for run in reversed(summaries):
+        (tmp_path / f"{run['run_id']}.json").write_text(
+            json.dumps({**run, "brief": "Internal brief", "steps": []}),
+            encoding="utf-8",
+        )
+    (tmp_path / "partial.tmp").write_text("{", encoding="utf-8")
+
+    async def unexpected_run(_brief):
+        pytest.fail("Listing stored runs must not execute the workflow")
+
+    monkeypatch.setattr(main, "run_copy_review", unexpected_run)
+    before = {file.name: file.read_bytes() for file in tmp_path.iterdir()}
+
+    response = list_workflows()
+
+    assert response.status_code == 200
+    assert response.json() == summaries
+    assert {file.name: file.read_bytes() for file in tmp_path.iterdir()} == before
+
+
+def test_lists_no_runs_before_storage_exists(tmp_path, monkeypatch):
+    runs = tmp_path / "missing"
+    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", runs)
+
+    response = list_workflows()
+
+    assert response.status_code == 200
+    assert response.json() == []
+    assert not runs.exists()

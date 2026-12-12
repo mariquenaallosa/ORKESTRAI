@@ -22,6 +22,12 @@ class WorkflowRun(BaseModel):
     steps: list[WorkflowStep]
 
 
+class WorkflowRunSummary(BaseModel):
+    run_id: UUID
+    status: Literal["completed", "failed"]
+    provider: str
+
+
 def workflow_status(steps: list[WorkflowStep]) -> Literal["completed", "failed"]:
     return (
         "completed" if all(step.status == "completed" for step in steps) else "failed"

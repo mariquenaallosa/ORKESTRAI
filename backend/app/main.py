@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Response
 from app.agents import registered_agents
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
 from app.ollama import OllamaError
-from app.workflow import WorkflowRun, run_copy_review
+from app.workflow import WorkflowRun, WorkflowRunSummary, run_copy_review
 
 app = FastAPI(title="ORKESTRAI", version="0.1.0a0")
 RUNS_DIR = Path(__file__).resolve().parents[1] / "data" / "runs"
@@ -69,6 +69,15 @@ async def create_copy_review_run(
     if run.status == "failed":
         response.status_code = 502
     return run
+
+
+@app.get("/workflows/copy-review/runs")
+async def list_copy_review_runs() -> list[WorkflowRunSummary]:
+    runs = []
+    for artifact_path in sorted(WORKFLOW_RUNS_DIR.glob("*.json")):
+        with artifact_path.open(encoding="utf-8") as file:
+            runs.append(WorkflowRunSummary(**json.load(file)))
+    return runs
 
 
 @app.get(
