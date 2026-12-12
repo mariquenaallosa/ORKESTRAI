@@ -1,7 +1,16 @@
 # Development status
 
-Phase 1 introduces a local FastAPI application, a health endpoint, and an automated check for its HTTP status and JSON body.
+## Phase 1: Local API
 
-`/health` checks API liveness only. Persistence, agent execution, model providers, and the frontend are not part of this phase.
+FastAPI, Uvicorn, and a tested `GET /health` endpoint are available. The health
+endpoint reports API liveness only.
 
-The next phase will introduce the first agent and a deterministic test adapter before any authorized live provider integration.
+## Phase 2: Simulated copywriter
+
+The API accepts a non-blank brief, calls a simulated provider, and returns a
+fixed draft explicitly labeled as simulated. Successful runs keep the brief,
+result, and completion event in a local JSON artifact. See the
+[README](../README.md#try-the-simulated-copywriter) to try it.
+
+A live provider, an agent registry, and workflow orchestration are not
+implemented. Live provider integration requires separate authorization.

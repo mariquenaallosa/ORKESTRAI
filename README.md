@@ -31,3 +31,19 @@ uv run --locked ruff format --check .
 ```
 
 See [development status](docs/DEVELOPMENT_STATUS.md) for the current scope.
+
+## Try the simulated copywriter
+
+In Swagger UI, use `POST /agents/copywriter/runs` with:
+
+```json
+{"brief": "Write a launch post for a coffee subscription."}
+```
+
+A valid brief produces HTTP `201` and a fixed sample draft labeled `simulated`.
+An empty or whitespace-only brief produces `422` and saves nothing.
+Each successful run saves one JSON artifact in `backend/data/runs/` with the brief,
+draft, run ID, and completion event. This directory is ignored by Git. Use
+non-sensitive sample briefs if other people have access to the machine.
+
+The adapter does not call a model, use credentials, or send data externally.
