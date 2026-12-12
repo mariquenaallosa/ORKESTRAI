@@ -144,3 +144,54 @@ def test_later_success_does_not_hide_an_incomplete_required_step(earlier_status)
     ]
 
     assert workflow_status(steps) == "failed"
+
+
+def test_reads_saved_workflow_without_rerunning_it(tmp_path, monkeypatch):
+    monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
+    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
+    created = post_workflow()
+    assert created.status_code == 201
+    run = created.json()
+    artifact = tmp_path / f"{run['run_id']}.json"
+    saved = artifact.read_bytes()
+
+    async def unexpected_run(_brief):
+        pytest.fail("Reading a stored run must not execute the workflow")
+
+    monkeypatch.setattr(main, "run_copy_review", unexpected_run)
+
+    response = get_workflow(run["run_id"])
+
+    assert response.status_code == 200
+    assert response.json() == run
+    assert list(tmp_path.iterdir()) == [artifact]
+    assert artifact.read_bytes() == saved
+
+
+def test_unknown_workflow_run_returns_404(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
+
+    response = get_workflow("00000000-0000-4000-8000-000000000001")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Workflow run not found."}
+    assert not list(tmp_path.iterdir())
+
+
+def test_invalid_workflow_run_id_returns_422(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
+
+    response = get_workflow("not-a-uuid")
+
+    assert response.status_code == 422
+    assert not list(tmp_path.iterdir())
+
+
+def get_workflow(run_id):
+    async def request():
+        async with AsyncClient(
+            transport=ASGITransport(app=main.app), base_url="http://testserver"
+        ) as client:
+            return await client.get(f"/workflows/copy-review/runs/{run_id}")
+
+    return asyncio.run(request())

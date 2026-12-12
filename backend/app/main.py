@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Response
 
@@ -68,3 +69,16 @@ async def create_copy_review_run(
     if run.status == "failed":
         response.status_code = 502
     return run
+
+
+@app.get(
+    "/workflows/copy-review/runs/{run_id}",
+    responses={404: {"description": "Workflow run not found"}},
+)
+async def get_copy_review_run(run_id: UUID) -> WorkflowRun:
+    artifact_path = WORKFLOW_RUNS_DIR / f"{run_id}.json"
+    try:
+        with artifact_path.open(encoding="utf-8") as file:
+            return WorkflowRun(**json.load(file))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found.") from exc

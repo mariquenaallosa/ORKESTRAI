@@ -84,3 +84,8 @@ workflow step; the standalone copywriter endpoint is unchanged.
 Both outcomes are saved locally as `backend/data/workflows/<run_id>.json`.
 The final filename only appears after the JSON has been written completely.
 Without Ollama enabled, both steps return labeled sample text.
+
+To retrieve a saved run, use `GET /workflows/copy-review/runs/{run_id}` in
+Swagger with the ID returned by the POST. It returns the stored status and
+step outputs without rerunning the workflow. A missing run returns `404`;
+an invalid UUID returns `422`.
