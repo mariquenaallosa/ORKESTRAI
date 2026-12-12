@@ -1,4 +1,6 @@
 import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -8,11 +10,22 @@ from app.agents import registered_agents
 from app.copywriter import COPYWRITER_ID, OLLAMA_PROVIDER
 from app.ollama import OllamaError, generate_draft
 
+StepAgent = Literal["copywriter", "reviewer"]
+StepStatus = Literal["completed", "failed", "skipped"]
+
 
 class WorkflowStep(BaseModel):
-    agent: Literal["copywriter", "reviewer"]
-    status: Literal["completed", "failed", "skipped"]
+    agent: StepAgent
+    status: StepStatus
     output: str | None = None
+
+
+class WorkflowStepEvent(BaseModel):
+    run_id: UUID
+    step: StepAgent
+    status: StepStatus | Literal["started"]
+    timestamp: datetime
+    reason: Literal["provider_error"] | None = None
 
 
 class WorkflowRun(BaseModel):
@@ -44,34 +57,46 @@ async def review_draft(provider: str, brief: str, draft: str) -> str:
     return "Sample review (not AI-generated)."
 
 
-async def run_copy_review(brief: str) -> WorkflowRun:
+async def run_copy_review(
+    brief: str, *, record_event: Callable[[WorkflowStepEvent], None]
+) -> WorkflowRun:
+    run_id = uuid4()
     copywriter = registered_agents()[COPYWRITER_ID]
     steps: list[WorkflowStep] = []
 
+    def emit(agent: StepAgent, status: StepStatus | Literal["started"]) -> None:
+        record_event(
+            WorkflowStepEvent(
+                run_id=run_id,
+                step=agent,
+                status=status,
+                timestamp=datetime.now(UTC),
+                reason="provider_error" if status == "failed" else None,
+            )
+        )
+
+    def finish(agent: StepAgent, status: StepStatus, output: str | None = None) -> None:
+        steps.append(WorkflowStep(agent=agent, status=status, output=output))
+        emit(agent, status)
+
+    emit("copywriter", "started")
     try:
         copy = await copywriter.run(brief)
     except OllamaError:
-        steps.extend(
-            [
-                WorkflowStep(agent="copywriter", status="failed"),
-                WorkflowStep(agent="reviewer", status="skipped"),
-            ]
-        )
+        finish("copywriter", "failed")
+        finish("reviewer", "skipped")
     else:
-        steps.append(
-            WorkflowStep(agent="copywriter", status="completed", output=copy.draft)
-        )
+        finish("copywriter", "completed", copy.draft)
+        emit("reviewer", "started")
         try:
             feedback = await review_draft(copywriter.provider, brief, copy.draft)
         except OllamaError:
-            steps.append(WorkflowStep(agent="reviewer", status="failed"))
+            finish("reviewer", "failed")
         else:
-            steps.append(
-                WorkflowStep(agent="reviewer", status="completed", output=feedback)
-            )
+            finish("reviewer", "completed", feedback)
 
     return WorkflowRun(
-        run_id=uuid4(),
+        run_id=run_id,
         provider=copywriter.provider,
         status=workflow_status(steps),
         steps=steps,

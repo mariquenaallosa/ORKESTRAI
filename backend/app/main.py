@@ -8,11 +8,17 @@ from fastapi import FastAPI, HTTPException, Response
 from app.agents import registered_agents
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
 from app.ollama import OllamaError
-from app.workflow import WorkflowRun, WorkflowRunSummary, run_copy_review
+from app.workflow import (
+    WorkflowRun,
+    WorkflowRunSummary,
+    WorkflowStepEvent,
+    run_copy_review,
+)
 
 app = FastAPI(title="ORKESTRAI", version="0.1.0a0")
 RUNS_DIR = Path(__file__).resolve().parents[1] / "data" / "runs"
 WORKFLOW_RUNS_DIR = RUNS_DIR.with_name("workflows")
+WORKFLOW_EVENTS_DIR = RUNS_DIR.with_name("workflow-events")
 
 
 @app.get("/health")
@@ -47,6 +53,14 @@ async def create_copywriter_run(request: CopywriterBrief) -> CopywriterRun:
     return run
 
 
+def record_workflow_event(event: WorkflowStepEvent) -> None:
+    WORKFLOW_EVENTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = WORKFLOW_EVENTS_DIR / f"{event.run_id}.jsonl"
+    mode = "x" if event.step == "copywriter" and event.status == "started" else "a"
+    with path.open(mode, encoding="utf-8") as file:
+        file.write(event.model_dump_json(exclude_none=True) + "\n")
+
+
 @app.post(
     "/workflows/copy-review/runs",
     status_code=201,
@@ -55,7 +69,7 @@ async def create_copywriter_run(request: CopywriterBrief) -> CopywriterRun:
 async def create_copy_review_run(
     request: CopywriterBrief, response: Response
 ) -> WorkflowRun:
-    run = await run_copy_review(request.brief)
+    run = await run_copy_review(request.brief, record_event=record_workflow_event)
     WORKFLOW_RUNS_DIR.mkdir(parents=True, exist_ok=True)
     artifact = {**run.model_dump(mode="json"), "brief": request.brief}
     artifact_path = WORKFLOW_RUNS_DIR / f"{run.run_id}.json"
@@ -91,3 +105,23 @@ async def get_copy_review_run(run_id: UUID) -> WorkflowRun:
             return WorkflowRun(**json.load(file))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Workflow run not found.") from exc
+
+
+@app.get(
+    "/workflows/copy-review/runs/{run_id}/events",
+    responses={404: {"description": "Workflow events not found"}},
+    response_model_exclude_none=True,
+)
+async def get_copy_review_events(run_id: UUID) -> list[WorkflowStepEvent]:
+    path = WORKFLOW_EVENTS_DIR / f"{run_id}.jsonl"
+    try:
+        with path.open("rb") as file:
+            return [
+                WorkflowStepEvent(**json.loads(line))
+                for line in file
+                if line.endswith(b"\n")
+            ]
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail="Workflow events not found."
+        ) from exc

@@ -94,3 +94,14 @@ Use `GET /workflows/copy-review/runs` to list saved runs by ID, status, and
 provider. The list is ordered by run ID and does not include briefs or step
 outputs. Use the detail endpoint to read those outputs. If nothing has been
 saved yet, the list is empty.
+
+Each workflow also records step events in
+`backend/data/workflow-events/<run_id>.jsonl`, as the steps execute. The log
+includes UTC timestamps and the `started`, `completed`, `failed`, or
+`skipped` state; provider failures use the reason `provider_error`. The log
+does not store briefs or generated text.
+
+Use `GET /workflows/copy-review/runs/{run_id}/events` to read the recorded
+timeline in order. It returns complete events only and does not rerun the
+workflow. If the run has no event log (including older runs), it returns
+`404`. This endpoint returns a snapshot, not a live stream.
