@@ -77,7 +77,7 @@ the copywriter. The copywriter produces a draft, then the workflow passes
 that draft and its brief to the reviewer. The reviewer is only exposed as a
 workflow step; the standalone copywriter endpoint is unchanged.
 
-- `201`: both steps completed. Their outputs are in `steps`.
+- `201`: every required step completed. Their outputs are in `steps`.
 - `502`: a step failed. If the copywriter failed, the reviewer is marked
   `skipped`. If the reviewer failed, the completed draft is still included.
 

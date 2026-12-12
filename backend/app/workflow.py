@@ -22,6 +22,12 @@ class WorkflowRun(BaseModel):
     steps: list[WorkflowStep]
 
 
+def workflow_status(steps: list[WorkflowStep]) -> Literal["completed", "failed"]:
+    return (
+        "completed" if all(step.status == "completed" for step in steps) else "failed"
+    )
+
+
 async def review_draft(provider: str, brief: str, draft: str) -> str:
     if provider == OLLAMA_PROVIDER:
         return await asyncio.to_thread(
@@ -61,6 +67,6 @@ async def run_copy_review(brief: str) -> WorkflowRun:
     return WorkflowRun(
         run_id=uuid4(),
         provider=copywriter.provider,
-        status="completed" if steps[-1].status == "completed" else "failed",
+        status=workflow_status(steps),
         steps=steps,
     )

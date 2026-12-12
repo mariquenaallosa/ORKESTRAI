@@ -5,6 +5,7 @@ import pytest
 from httpx2 import ASGITransport, AsyncClient
 
 from app import main
+from app.workflow import WorkflowStep, workflow_status
 
 
 def post_workflow(*, raise_app_exceptions=True):
@@ -133,3 +134,13 @@ def test_workflow_does_not_publish_partial_json_on_write_failure(tmp_path, monke
 
     assert response.status_code == 500
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("earlier_status", ["failed", "skipped"])
+def test_later_success_does_not_hide_an_incomplete_required_step(earlier_status):
+    steps = [
+        WorkflowStep(agent="copywriter", status=earlier_status),
+        WorkflowStep(agent="reviewer", status="completed"),
+    ]
+
+    assert workflow_status(steps) == "failed"
