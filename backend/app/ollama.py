@@ -8,7 +8,11 @@ class OllamaError(Exception):
     pass
 
 
-def generate_draft(brief: str) -> str:
+def generate_draft(
+    brief: str,
+    *,
+    system: str = "You are a copywriter. Return only the requested draft.",
+) -> str:
     # A fixed loopback target bypasses proxy settings and cannot follow redirects.
     connection = http.client.HTTPConnection("127.0.0.1", 11434, timeout=90)
     try:
@@ -18,7 +22,7 @@ def generate_draft(brief: str) -> str:
             body=json.dumps(
                 {
                     "model": OLLAMA_MODEL,
-                    "system": "You are a copywriter. Return only the requested draft.",
+                    "system": system,
                     "prompt": brief,
                     "stream": False,
                 }

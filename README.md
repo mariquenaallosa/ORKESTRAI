@@ -69,3 +69,17 @@ Keep local settings in `.env` (ignored by Git), not in the example.
 the brief goes to the local Ollama service and the generated draft is saved
 locally. If generation fails, the API returns `502` and saves no result.
 Set `ORKESTRAI_PROVIDER=simulated` in `.env` and restart to use the simulator.
+
+## Try the copy-and-review workflow
+
+Use `POST /workflows/copy-review/runs` in Swagger with the same brief as for
+the copywriter. The copywriter produces a draft, then the workflow passes
+that draft and its brief to the reviewer. The reviewer is only exposed as a
+workflow step; the standalone copywriter endpoint is unchanged.
+
+- `201`: both steps completed. Their outputs are in `steps`.
+- `502`: a step failed. If the copywriter failed, the reviewer is marked
+  `skipped`. If the reviewer failed, the completed draft is still included.
+
+Both outcomes are saved locally as `backend/data/workflows/<run_id>.json`.
+Without Ollama enabled, both steps return labeled sample text.

@@ -17,5 +17,11 @@ provides the handler used to execute it. Agents cannot be added at runtime.
 
 The simulator is still the default. The opt-in Ollama adapter uses the locally
 installed `llama3.2:3b` model over loopback and records successful drafts in
-the same artifact format. Cloud providers and workflow orchestration are not
-implemented.
+the same artifact format. Cloud providers are not implemented.
+
+## Phase 3: First sequential workflow
+
+The copy-and-review workflow reuses the registered copywriter, passes a
+successful draft to the reviewer, and records the final state of both steps.
+It supports the simulator and local Ollama. Workflows are defined in code;
+there is no workflow editor, generic scheduler, or parallel execution yet.

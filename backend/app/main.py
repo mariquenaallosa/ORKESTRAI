@@ -1,14 +1,16 @@
 import json
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 
 from app.agents import registered_agents
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
 from app.ollama import OllamaError
+from app.workflow import WorkflowRun, run_copy_review
 
 app = FastAPI(title="ORKESTRAI", version="0.1.0a0")
 RUNS_DIR = Path(__file__).resolve().parents[1] / "data" / "runs"
+WORKFLOW_RUNS_DIR = RUNS_DIR.with_name("workflows")
 
 
 @app.get("/health")
@@ -40,4 +42,22 @@ async def create_copywriter_run(request: CopywriterBrief) -> CopywriterRun:
     }
     with (RUNS_DIR / f"{run.run_id}.json").open("x", encoding="utf-8") as file:
         json.dump(artifact, file, ensure_ascii=False)
+    return run
+
+
+@app.post(
+    "/workflows/copy-review/runs",
+    status_code=201,
+    responses={502: {"model": WorkflowRun, "description": "A workflow step failed"}},
+)
+async def create_copy_review_run(
+    request: CopywriterBrief, response: Response
+) -> WorkflowRun:
+    run = await run_copy_review(request.brief)
+    WORKFLOW_RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    artifact = {**run.model_dump(mode="json"), "brief": request.brief}
+    with (WORKFLOW_RUNS_DIR / f"{run.run_id}.json").open("x", encoding="utf-8") as file:
+        json.dump(artifact, file, ensure_ascii=False)
+    if run.status == "failed":
+        response.status_code = 502
     return run
