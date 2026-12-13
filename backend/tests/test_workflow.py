@@ -319,3 +319,129 @@ def test_missing_workflow_events_returns_404(event_storage):
     assert response.status_code == 404
     assert response.json() == {"detail": "Workflow events not found."}
     assert not list(event_storage.iterdir())
+
+
+@pytest.mark.parametrize("failure_at", [None, "copywriter", "reviewer"])
+def test_background_run_sends_its_id_before_calling_provider(
+    tmp_path, monkeypatch, event_storage, failure_at
+):
+    from app import workflow
+    from app.agents import RegisteredAgent
+    from app.copywriter import CopywriterRun
+    from app.ollama import OllamaError
+
+    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
+    sent = []
+
+    async def copywriter(_brief):
+        response_body = [
+            message
+            for message in sent
+            if message["type"] == "http.response.body"
+            and not message.get("more_body", False)
+        ]
+        assert len(response_body) == 1
+        run_id = json.loads(response_body[0]["body"])["run_id"]
+        assert not list(tmp_path.iterdir())
+        events = read_events(event_storage / f"{run_id}.jsonl")
+        assert [(event["step"], event["status"]) for event in events] == [
+            ("copywriter", "started")
+        ]
+        if failure_at == "copywriter":
+            raise OllamaError
+        return CopywriterRun(run_id=run_id, draft="Draft")
+
+    async def reviewer(_provider, _brief, draft):
+        assert failure_at != "copywriter"
+        assert draft == "Draft"
+        if failure_at == "reviewer":
+            raise OllamaError
+        return "Feedback"
+
+    monkeypatch.setattr(workflow, "review_draft", reviewer)
+
+    monkeypatch.setattr(
+        workflow,
+        "registered_agents",
+        lambda: {"copywriter": RegisteredAgent(provider="simulated", run=copywriter)},
+    )
+
+    async def observed_app(scope, receive, send):
+        async def record(message):
+            await send(message)
+            sent.append(message)
+
+        await main.app(scope, receive, record)
+
+    async def request():
+        async with AsyncClient(
+            transport=ASGITransport(app=observed_app), base_url="http://testserver"
+        ) as client:
+            accepted = await client.post(
+                "/workflows/copy-review/runs/background",
+                json={"brief": "Write a coffee ad."},
+            )
+            assert accepted.status_code == 202
+            assert set(accepted.json()) == {"run_id"}
+            run_id = accepted.json()["run_id"]
+            detail = await client.get(f"/workflows/copy-review/runs/{run_id}")
+            timeline = await client.get(f"/workflows/copy-review/runs/{run_id}/events")
+            assert detail.status_code == timeline.status_code == 200
+            assert detail.json()["run_id"] == run_id
+            assert detail.json()["status"] == ("failed" if failure_at else "completed")
+            assert detail.json()["steps"][0]["output"] == (
+                None if failure_at == "copywriter" else "Draft"
+            )
+            assert detail.json()["steps"][1]["output"] == (
+                None if failure_at else "Feedback"
+            )
+            expected = [("copywriter", "started")]
+            if failure_at == "copywriter":
+                expected += [("copywriter", "failed"), ("reviewer", "skipped")]
+            else:
+                expected += [
+                    ("copywriter", "completed"),
+                    ("reviewer", "started"),
+                    ("reviewer", "failed" if failure_at else "completed"),
+                ]
+            events = timeline.json()
+            assert [(event["step"], event["status"]) for event in events] == expected
+            assert all(event["run_id"] == run_id for event in events)
+            assert [
+                event["reason"] for event in events if event["status"] == "failed"
+            ] == (["provider_error"] if failure_at else [])
+
+    asyncio.run(request())
+
+
+def test_background_result_write_failure_is_visible_by_run_id(
+    tmp_path, monkeypatch, event_storage
+):
+    monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
+    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
+
+    def fail_result_write(_artifact, _file, **_kwargs):
+        raise OSError("simulated result write failure")
+
+    monkeypatch.setattr(main.json, "dump", fail_result_write)
+
+    async def request():
+        async with AsyncClient(
+            transport=ASGITransport(app=main.app), base_url="http://testserver"
+        ) as client:
+            accepted = await client.post(
+                "/workflows/copy-review/runs/background",
+                json={"brief": "Write a coffee ad."},
+            )
+            assert accepted.status_code == 202
+            run_id = accepted.json()["run_id"]
+            detail = await client.get(f"/workflows/copy-review/runs/{run_id}")
+            events = await client.get(f"/workflows/copy-review/runs/{run_id}/events")
+            assert detail.status_code == 500
+            assert detail.json() == {"detail": "Workflow result could not be saved."}
+            assert events.status_code == 200
+            assert events.json()[-1]["status"] == "completed"
+            assert (event_storage / f"{run_id}.result-unavailable").is_file()
+            assert not list(tmp_path.iterdir())
+
+    asyncio.run(request())

@@ -105,3 +105,15 @@ Use `GET /workflows/copy-review/runs/{run_id}/events` to read the recorded
 timeline in order. It returns complete events only and does not rerun the
 workflow. If the run has no event log (including older runs), it returns
 `404`. This endpoint returns a snapshot, not a live stream.
+
+Use `POST /workflows/copy-review/runs/background` with the same brief to
+receive `202` and a `run_id` before the workflow executes. Poll the events
+endpoint with this ID; it may return `404` until the first event is written.
+The detail endpoint returns the result once it is saved. The original POST
+still waits for the result. Background runs are not queued durably and are
+not resumed after a server restart.
+
+If a background run cannot save its result, the detail endpoint returns
+`500` with `Workflow result could not be saved.` when the server can persist
+a failure marker. If storage also prevents recording that marker, the server
+logs the error with the run ID and the detail endpoint may still return `404`.

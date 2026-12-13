@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -58,9 +58,8 @@ async def review_draft(provider: str, brief: str, draft: str) -> str:
 
 
 async def run_copy_review(
-    brief: str, *, record_event: Callable[[WorkflowStepEvent], None]
+    brief: str, *, run_id: UUID, record_event: Callable[[WorkflowStepEvent], None]
 ) -> WorkflowRun:
-    run_id = uuid4()
     copywriter = registered_agents()[COPYWRITER_ID]
     steps: list[WorkflowStep] = []
 

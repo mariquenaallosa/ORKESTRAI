@@ -1,9 +1,11 @@
 import json
+import logging
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from pydantic import BaseModel
 
 from app.agents import registered_agents
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -16,6 +18,7 @@ from app.workflow import (
 )
 
 app = FastAPI(title="ORKESTRAI", version="0.1.0a0")
+logger = logging.getLogger(__name__)
 RUNS_DIR = Path(__file__).resolve().parents[1] / "data" / "runs"
 WORKFLOW_RUNS_DIR = RUNS_DIR.with_name("workflows")
 WORKFLOW_EVENTS_DIR = RUNS_DIR.with_name("workflow-events")
@@ -61,17 +64,16 @@ def record_workflow_event(event: WorkflowStepEvent) -> None:
         file.write(event.model_dump_json(exclude_none=True) + "\n")
 
 
-@app.post(
-    "/workflows/copy-review/runs",
-    status_code=201,
-    responses={502: {"model": WorkflowRun, "description": "A workflow step failed"}},
-)
-async def create_copy_review_run(
-    request: CopywriterBrief, response: Response
-) -> WorkflowRun:
-    run = await run_copy_review(request.brief, record_event=record_workflow_event)
+class AcceptedWorkflowRun(BaseModel):
+    run_id: UUID
+
+
+async def execute_and_save_copy_review(brief: str, run_id: UUID) -> WorkflowRun:
+    run = await run_copy_review(
+        brief, run_id=run_id, record_event=record_workflow_event
+    )
     WORKFLOW_RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    artifact = {**run.model_dump(mode="json"), "brief": request.brief}
+    artifact = {**run.model_dump(mode="json"), "brief": brief}
     artifact_path = WORKFLOW_RUNS_DIR / f"{run.run_id}.json"
     with NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=WORKFLOW_RUNS_DIR, delete_on_close=False
@@ -80,9 +82,49 @@ async def create_copy_review_run(
         file.close()
         # Publish the complete file without overwriting an existing run.
         artifact_path.hardlink_to(file.name)
+    return run
+
+
+@app.post(
+    "/workflows/copy-review/runs",
+    status_code=201,
+    responses={502: {"model": WorkflowRun, "description": "A workflow step failed"}},
+)
+async def create_copy_review_run(
+    request: CopywriterBrief, response: Response
+) -> WorkflowRun:
+    run = await execute_and_save_copy_review(request.brief, uuid4())
     if run.status == "failed":
         response.status_code = 502
     return run
+
+
+def result_failure_marker(run_id: UUID) -> Path:
+    return WORKFLOW_EVENTS_DIR / f"{run_id}.result-unavailable"
+
+
+async def execute_background_copy_review(brief: str, run_id: UUID) -> None:
+    try:
+        await execute_and_save_copy_review(brief, run_id)
+    except OSError:
+        logger.exception("Could not save workflow run %s", run_id)
+        marker = result_failure_marker(run_id)
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        except OSError:
+            logger.exception(
+                "Could not record storage failure for workflow run %s", run_id
+            )
+
+
+@app.post("/workflows/copy-review/runs/background", status_code=202)
+async def start_copy_review_run(
+    request: CopywriterBrief, background_tasks: BackgroundTasks
+) -> AcceptedWorkflowRun:
+    run_id = uuid4()
+    background_tasks.add_task(execute_background_copy_review, request.brief, run_id)
+    return AcceptedWorkflowRun(run_id=run_id)
 
 
 @app.get("/workflows/copy-review/runs")
@@ -96,7 +138,10 @@ async def list_copy_review_runs() -> list[WorkflowRunSummary]:
 
 @app.get(
     "/workflows/copy-review/runs/{run_id}",
-    responses={404: {"description": "Workflow run not found"}},
+    responses={
+        404: {"description": "Workflow run not found"},
+        500: {"description": "Workflow result could not be saved"},
+    },
 )
 async def get_copy_review_run(run_id: UUID) -> WorkflowRun:
     artifact_path = WORKFLOW_RUNS_DIR / f"{run_id}.json"
@@ -104,6 +149,10 @@ async def get_copy_review_run(run_id: UUID) -> WorkflowRun:
         with artifact_path.open(encoding="utf-8") as file:
             return WorkflowRun(**json.load(file))
     except FileNotFoundError as exc:
+        if result_failure_marker(run_id).is_file():
+            raise HTTPException(
+                status_code=500, detail="Workflow result could not be saved."
+            ) from exc
         raise HTTPException(status_code=404, detail="Workflow run not found.") from exc
 
 
