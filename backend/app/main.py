@@ -1,10 +1,14 @@
+import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.agents import registered_agents
@@ -22,6 +26,8 @@ logger = logging.getLogger(__name__)
 RUNS_DIR = Path(__file__).resolve().parents[1] / "data" / "runs"
 WORKFLOW_RUNS_DIR = RUNS_DIR.with_name("workflows")
 WORKFLOW_EVENTS_DIR = RUNS_DIR.with_name("workflow-events")
+WORKFLOW_STREAM_TIMEOUT = 30
+WORKFLOW_STREAM_POLL_INTERVAL = 0.1
 
 
 @app.get("/health")
@@ -174,3 +180,70 @@ async def get_copy_review_events(run_id: UUID) -> list[WorkflowStepEvent]:
         raise HTTPException(
             status_code=404, detail="Workflow events not found."
         ) from exc
+
+
+async def stream_workflow_events(
+    path: Path, result: Path, failure: Path, cursor: int
+) -> AsyncIterator[str]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + WORKFLOW_STREAM_TIMEOUT
+    offset = event_id = 0
+    while True:
+        # Observe terminal state before draining so the final append cannot be missed.
+        terminal = result.is_file() or failure.is_file()
+        frames = []
+        with path.open("rb") as file:
+            file.seek(offset)
+            for line in file:
+                if not line.endswith(b"\n"):
+                    break
+                offset += len(line)
+                event_id += 1
+                if event_id > cursor:
+                    event = WorkflowStepEvent.model_validate_json(line)
+                    frames.append(
+                        f"id: {event_id}\ndata: {event.model_dump_json(exclude_none=True)}\n\n"
+                    )
+        for frame in frames:
+            yield frame
+        remaining = deadline - loop.time()
+        if terminal or remaining <= 0:
+            return
+        await asyncio.sleep(min(remaining, WORKFLOW_STREAM_POLL_INTERVAL))
+
+
+@app.get(
+    "/workflows/copy-review/runs/{run_id}/events/stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"text/event-stream": {}}},
+        404: {"description": "Workflow events not found"},
+    },
+)
+async def get_copy_review_event_stream(
+    run_id: UUID, last_event_id: Annotated[str | None, Header()] = None
+) -> StreamingResponse:
+    cursor = 0
+    if last_event_id is not None:
+        try:
+            if not last_event_id.isascii() or not last_event_id.isdecimal():
+                raise ValueError
+            cursor = int(last_event_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail="Invalid Last-Event-ID."
+            ) from exc
+
+    path = WORKFLOW_EVENTS_DIR / f"{run_id}.jsonl"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Workflow events not found.")
+    return StreamingResponse(
+        stream_workflow_events(
+            path,
+            WORKFLOW_RUNS_DIR / f"{run_id}.json",
+            result_failure_marker(run_id),
+            cursor,
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )

@@ -117,3 +117,24 @@ If a background run cannot save its result, the detail endpoint returns
 `500` with `Workflow result could not be saved.` when the server can persist
 a failure marker. If storage also prevents recording that marker, the server
 logs the error with the run ID and the detail endpoint may still return `404`.
+
+### Stream workflow events
+
+To follow a background run live, use its `run_id` with the SSE endpoint:
+
+```sh
+curl -N "http://127.0.0.1:8000/workflows/copy-review/runs/${RUN_ID}/events/stream"
+```
+
+Each message contains one complete step event as JSON in `data:`. IDs start
+at 1 and follow the log order. To reconnect without replaying events you
+already processed, send `Last-Event-ID` with the last processed ID; only
+later events are sent. Omit the header (or use `0`) to replay from the
+beginning. Invalid run IDs or cursors return `422`.
+
+For a run you just started, retry `404` briefly with backoff: the event log
+may not exist yet. Do not retry an unknown run indefinitely. The stream
+ends after draining events once the result or storage-failure marker is
+saved, or after a 30-second polling window. A closed stream alone does not
+mean the run completed: check the run detail endpoint and reconnect with
+the last processed ID if needed. The JSON snapshot at `/events` is unchanged.
