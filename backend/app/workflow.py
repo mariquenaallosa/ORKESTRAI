@@ -11,7 +11,8 @@ from app.copywriter import COPYWRITER_ID, OLLAMA_PROVIDER
 from app.ollama import OllamaError, generate_draft
 
 StepAgent = Literal["copywriter", "reviewer"]
-StepStatus = Literal["completed", "failed", "skipped"]
+StepStatus = Literal["completed", "failed", "skipped", "cancelled"]
+RunStatus = Literal["completed", "failed", "cancelled"]
 
 
 class WorkflowStep(BaseModel):
@@ -22,7 +23,7 @@ class WorkflowStep(BaseModel):
 
 class WorkflowStepEvent(BaseModel):
     run_id: UUID
-    step: StepAgent
+    step: StepAgent | Literal["workflow"]
     status: StepStatus | Literal["started"]
     timestamp: datetime
     reason: Literal["provider_error"] | None = None
@@ -31,13 +32,13 @@ class WorkflowStepEvent(BaseModel):
 class WorkflowRun(BaseModel):
     run_id: UUID
     provider: str
-    status: Literal["completed", "failed"]
+    status: RunStatus
     steps: list[WorkflowStep]
 
 
 class WorkflowRunSummary(BaseModel):
     run_id: UUID
-    status: Literal["completed", "failed"]
+    status: RunStatus
     provider: str
 
 
@@ -58,7 +59,11 @@ async def review_draft(provider: str, brief: str, draft: str) -> str:
 
 
 async def run_copy_review(
-    brief: str, *, run_id: UUID, record_event: Callable[[WorkflowStepEvent], None]
+    brief: str,
+    *,
+    run_id: UUID,
+    record_event: Callable[[WorkflowStepEvent], None],
+    cancellation: asyncio.Event | None = None,
 ) -> WorkflowRun:
     copywriter = registered_agents()[COPYWRITER_ID]
     steps: list[WorkflowStep] = []
@@ -78,25 +83,44 @@ async def run_copy_review(
         steps.append(WorkflowStep(agent=agent, status=status, output=output))
         emit(agent, status)
 
-    emit("copywriter", "started")
-    try:
-        copy = await copywriter.run(brief)
-    except OllamaError:
-        finish("copywriter", "failed")
-        finish("reviewer", "skipped")
-    else:
+    def cancelled() -> bool:
+        return cancellation is not None and cancellation.is_set()
+
+    async def write_and_review() -> None:
+        if cancelled():
+            finish("copywriter", "skipped")
+            finish("reviewer", "skipped")
+            return
+
+        emit("copywriter", "started")
+        try:
+            copy = await copywriter.run(brief)
+        except OllamaError:
+            finish("copywriter", "cancelled" if cancelled() else "failed")
+            finish("reviewer", "skipped")
+            return
+
+        if cancelled():
+            finish("copywriter", "cancelled")
+            finish("reviewer", "skipped")
+            return
+
         finish("copywriter", "completed", copy.draft)
         emit("reviewer", "started")
         try:
             feedback = await review_draft(copywriter.provider, brief, copy.draft)
         except OllamaError:
-            finish("reviewer", "failed")
+            finish("reviewer", "cancelled" if cancelled() else "failed")
         else:
-            finish("reviewer", "completed", feedback)
+            if cancelled():
+                finish("reviewer", "cancelled")
+            else:
+                finish("reviewer", "completed", feedback)
 
+    await write_and_review()
     return WorkflowRun(
         run_id=run_id,
         provider=copywriter.provider,
-        status=workflow_status(steps),
+        status="cancelled" if cancelled() else workflow_status(steps),
         steps=steps,
     )

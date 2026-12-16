@@ -138,3 +138,19 @@ ends after draining events once the result or storage-failure marker is
 saved, or after a 30-second polling window. A closed stream alone does not
 mean the run completed: check the run detail endpoint and reconnect with
 the last processed ID if needed. The JSON snapshot at `/events` is unchanged.
+
+### Cancel a background workflow
+
+Send `POST /workflows/copy-review/runs/{run_id}/cancel` to request
+cancellation. It returns `202` while the run is active, including for
+repeated requests. Once cancellation has settled, it returns `200` without
+changing the saved result. A run that already finished normally or failed
+returns `409`, and an unknown run returns `404`.
+
+If the workflow has not started, neither step runs. An in-flight call is
+not interrupted: its result is discarded when it returns, and subsequent
+steps are skipped. Completed step outputs are preserved. The saved run
+reports `cancelled`, and the event log and SSE stream end with a
+`step: "workflow"`, `status: "cancelled"` event. Cancellation is supported
+only for background runs in a single server process, not across restarts
+or multiple workers.

@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Annotated
@@ -28,6 +29,8 @@ WORKFLOW_RUNS_DIR = RUNS_DIR.with_name("workflows")
 WORKFLOW_EVENTS_DIR = RUNS_DIR.with_name("workflow-events")
 WORKFLOW_STREAM_TIMEOUT = 30
 WORKFLOW_STREAM_POLL_INTERVAL = 0.1
+# Only the server event loop reads or updates pending cancellation flags.
+_background_runs: dict[UUID, asyncio.Event] = {}
 
 
 @app.get("/health")
@@ -74,9 +77,14 @@ class AcceptedWorkflowRun(BaseModel):
     run_id: UUID
 
 
-async def execute_and_save_copy_review(brief: str, run_id: UUID) -> WorkflowRun:
+async def execute_and_save_copy_review(
+    brief: str, run_id: UUID, cancellation: asyncio.Event | None = None
+) -> WorkflowRun:
     run = await run_copy_review(
-        brief, run_id=run_id, record_event=record_workflow_event
+        brief,
+        run_id=run_id,
+        record_event=record_workflow_event,
+        cancellation=cancellation,
     )
     WORKFLOW_RUNS_DIR.mkdir(parents=True, exist_ok=True)
     artifact = {**run.model_dump(mode="json"), "brief": brief}
@@ -111,7 +119,18 @@ def result_failure_marker(run_id: UUID) -> Path:
 
 async def execute_background_copy_review(brief: str, run_id: UUID) -> None:
     try:
-        await execute_and_save_copy_review(brief, run_id)
+        run = await execute_and_save_copy_review(
+            brief, run_id, _background_runs.get(run_id)
+        )
+        if run.status == "cancelled":
+            record_workflow_event(
+                WorkflowStepEvent(
+                    run_id=run_id,
+                    step="workflow",
+                    status="cancelled",
+                    timestamp=datetime.now(UTC),
+                )
+            )
     except OSError:
         logger.exception("Could not save workflow run %s", run_id)
         marker = result_failure_marker(run_id)
@@ -123,12 +142,16 @@ async def execute_background_copy_review(brief: str, run_id: UUID) -> None:
                 "Could not record storage failure for workflow run %s", run_id
             )
 
+    finally:
+        _background_runs.pop(run_id, None)
+
 
 @app.post("/workflows/copy-review/runs/background", status_code=202)
 async def start_copy_review_run(
     request: CopywriterBrief, background_tasks: BackgroundTasks
 ) -> AcceptedWorkflowRun:
     run_id = uuid4()
+    _background_runs[run_id] = asyncio.Event()
     background_tasks.add_task(execute_background_copy_review, request.brief, run_id)
     return AcceptedWorkflowRun(run_id=run_id)
 
@@ -160,6 +183,27 @@ async def get_copy_review_run(run_id: UUID) -> WorkflowRun:
                 status_code=500, detail="Workflow result could not be saved."
             ) from exc
         raise HTTPException(status_code=404, detail="Workflow run not found.") from exc
+
+
+@app.post(
+    "/workflows/copy-review/runs/{run_id}/cancel",
+    status_code=202,
+    responses={
+        200: {"description": "Workflow run already cancelled"},
+        404: {"description": "Workflow run not found"},
+        409: {"description": "Workflow run already finished"},
+        500: {"description": "Workflow result could not be saved"},
+    },
+)
+async def cancel_copy_review_run(run_id: UUID) -> Response:
+    cancellation = _background_runs.get(run_id)
+    if cancellation is not None:
+        cancellation.set()
+        return Response(status_code=202)
+    run = await get_copy_review_run(run_id)
+    if run.status == "cancelled":
+        return Response(status_code=200)
+    raise HTTPException(status_code=409, detail="Workflow run already finished.")
 
 
 @app.get(
