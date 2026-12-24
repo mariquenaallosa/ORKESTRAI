@@ -25,3 +25,13 @@ The copy-and-review workflow reuses the registered copywriter, passes a
 successful draft to the reviewer, and records the final state of both steps.
 It supports the simulator and local Ollama. Workflows are defined in code;
 there is no workflow editor, generic scheduler, or parallel execution yet.
+
+Saved runs can be retrieved by ID and listed, and each run records per-step
+events that are exposed as a JSON snapshot. Runs can also start in the
+background and return a run ID immediately.
+
+Background runs stream their events live over resumable SSE, with `Last-Event-ID`
+support. They can be cancelled cooperatively; a cancelled run ends with a
+`workflow` / `cancelled` event. Background runs and cancellation live in a
+single server process: they are not queued durably and do not survive restarts.
+See the [README](../README.md#stream-workflow-events) for usage.
