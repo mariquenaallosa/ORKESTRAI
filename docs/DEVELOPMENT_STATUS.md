@@ -23,8 +23,15 @@ the same artifact format. Cloud providers are not implemented.
 
 The copy-and-review workflow reuses the registered copywriter, passes a
 successful draft to the reviewer, and records the final state of both steps.
-It supports the simulator and local Ollama. Workflows are defined in code;
-there is no workflow editor, generic scheduler, or parallel execution yet.
+It supports the simulator and local Ollama.
+
+Workflows are declared as data and run by a basic orchestrator in
+`backend/app/orchestrator/` (Planner, Router, Scheduler, Executor, Supervisor).
+The planner rejects duplicate task IDs, unknown dependencies, unregistered
+agents, and cycles. Tasks run one at a time after their dependencies; a failed
+task skips its dependents while independent tasks still run. See
+[ADR 0001](adr/0001-own-orchestration-engine.md). There is no workflow editor,
+parallel execution, or retry policy yet.
 
 Saved runs can be retrieved by ID and listed, and each run records per-step
 events that are exposed as a JSON snapshot. Runs can also start in the
