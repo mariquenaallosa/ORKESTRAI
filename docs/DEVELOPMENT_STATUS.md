@@ -42,3 +42,18 @@ support. They can be cancelled cooperatively; a cancelled run ends with a
 `workflow` / `cancelled` event. Background runs and cancellation live in a
 single server process: they are not queued durably and do not survive restarts.
 See the [README](../README.md#stream-workflow-events) for usage.
+
+## Phase 4: Persistence and events
+
+Workflow runs and their events are stored in SQLite
+(`backend/data/orkestrai.db`) through SQLAlchemy, with the schema managed by
+Alembic migrations applied on first use. Each run has a status (`running`,
+`completed`, `failed`, `cancelled`, or `result_unavailable`), and saved runs
+and events survive a server restart. An in-process event bus persists each
+event and wakes the SSE streams waiting for it, so streams no longer poll. See
+[ADR 0002](adr/0002-sqlite-persistence-and-event-bus.md).
+
+Standalone copywriter runs are still saved as JSON files in
+`backend/data/runs/`. Workflow runs saved as JSON before this phase are not
+imported. Runs interrupted by a restart stay `running`, and the API reports
+them as not found; they are not resumed.

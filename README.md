@@ -81,9 +81,14 @@ workflow step; the standalone copywriter endpoint is unchanged.
 - `502`: a step failed. If the copywriter failed, the reviewer is marked
   `skipped`. If the reviewer failed, the completed draft is still included.
 
-Both outcomes are saved locally as `backend/data/workflows/<run_id>.json`.
-The final filename only appears after the JSON has been written completely.
-Without Ollama enabled, both steps return labeled sample text.
+Both outcomes are saved in the local SQLite database
+`backend/data/orkestrai.db`. The server creates it and applies its Alembic
+migrations on first use; no separate command is needed. A result is saved in
+one transaction, so a failed write never leaves a partial result. Without
+Ollama enabled, both steps return labeled sample text.
+
+To apply the migrations by hand, run `uv run alembic upgrade head` from
+`backend/`. Add `--sql` to print the SQL without touching the database.
 
 To retrieve a saved run, use `GET /workflows/copy-review/runs/{run_id}` in
 Swagger with the ID returned by the POST. It returns the stored status and
@@ -95,16 +100,16 @@ provider. The list is ordered by run ID and does not include briefs or step
 outputs. Use the detail endpoint to read those outputs. If nothing has been
 saved yet, the list is empty.
 
-Each workflow also records step events in
-`backend/data/workflow-events/<run_id>.jsonl`, as the steps execute. The log
+Each workflow also records step events in the same database, as the steps
+execute. The log
 includes UTC timestamps and the `started`, `completed`, `failed`, or
 `skipped` state; provider failures use the reason `provider_error`. The log
 does not store briefs or generated text.
 
 Use `GET /workflows/copy-review/runs/{run_id}/events` to read the recorded
-timeline in order. It returns complete events only and does not rerun the
-workflow. If the run has no event log (including older runs), it returns
-`404`. This endpoint returns a snapshot, not a live stream.
+timeline in order without rerunning the workflow. If the run has no events,
+it returns `404`. Runs saved as JSON files before the SQLite migration are not
+imported. This endpoint returns a snapshot, not a live stream.
 
 Use `POST /workflows/copy-review/runs/background` with the same brief to
 receive `202` and a `run_id` before the workflow executes. Poll the events
@@ -114,9 +119,10 @@ still waits for the result. Background runs are not queued durably and are
 not resumed after a server restart.
 
 If a background run cannot save its result, the detail endpoint returns
-`500` with `Workflow result could not be saved.` when the server can persist
-a failure marker. If storage also prevents recording that marker, the server
-logs the error with the run ID and the detail endpoint may still return `404`.
+`500` with `Workflow result could not be saved.` when the server can record
+that failure in the database. If storage also prevents recording it, the
+server logs the error with the run ID and the detail endpoint may still return
+`404`.
 
 ### Stream workflow events
 
@@ -133,9 +139,10 @@ later events are sent. Omit the header (or use `0`) to replay from the
 beginning. Invalid run IDs or cursors return `422`.
 
 For a run you just started, retry `404` briefly with backoff: the event log
-may not exist yet. Do not retry an unknown run indefinitely. The stream
-ends after draining events once the result or storage-failure marker is
-saved, or after a 30-second polling window. A closed stream alone does not
+may not exist yet. Do not retry an unknown run indefinitely. New events are
+pushed as soon as they are saved, without polling. The stream ends after
+draining events once the result or storage failure is recorded, or after a
+30-second window. A closed stream alone does not
 mean the run completed: check the run detail endpoint and reconnect with
 the last processed ID if needed. The JSON snapshot at `/events` is unchanged.
 

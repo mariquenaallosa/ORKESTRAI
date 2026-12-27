@@ -2,20 +2,26 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
+from app import storage
 from app.agents import registered_agents
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
+from app.database import get_engine
+from app.events import EventBus
 from app.ollama import OllamaError
 from app.workflow import (
+    COPY_REVIEW,
     WorkflowRun,
     WorkflowRunSummary,
     WorkflowStepEvent,
@@ -24,13 +30,17 @@ from app.workflow import (
 
 app = FastAPI(title="ORKESTRAI", version="0.1.0a0")
 logger = logging.getLogger(__name__)
-RUNS_DIR = Path(__file__).resolve().parents[1] / "data" / "runs"
-WORKFLOW_RUNS_DIR = RUNS_DIR.with_name("workflows")
-WORKFLOW_EVENTS_DIR = RUNS_DIR.with_name("workflow-events")
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+RUNS_DIR = DATA_DIR / "runs"
+DATABASE_PATH = DATA_DIR / "orkestrai.db"
 WORKFLOW_STREAM_TIMEOUT = 30
-WORKFLOW_STREAM_POLL_INTERVAL = 0.1
+event_bus = EventBus()
 # Only the server event loop reads or updates pending cancellation flags.
 _background_runs: dict[UUID, asyncio.Event] = {}
+
+
+def database() -> Engine:
+    return get_engine(DATABASE_PATH)
 
 
 @app.get("/health")
@@ -66,11 +76,7 @@ async def create_copywriter_run(request: CopywriterBrief) -> CopywriterRun:
 
 
 def record_workflow_event(event: WorkflowStepEvent) -> None:
-    WORKFLOW_EVENTS_DIR.mkdir(parents=True, exist_ok=True)
-    path = WORKFLOW_EVENTS_DIR / f"{event.run_id}.jsonl"
-    mode = "x" if event.step == "copywriter" and event.status == "started" else "a"
-    with path.open(mode, encoding="utf-8") as file:
-        file.write(event.model_dump_json(exclude_none=True) + "\n")
+    event_bus.publish(database(), event)
 
 
 class AcceptedWorkflowRun(BaseModel):
@@ -80,22 +86,26 @@ class AcceptedWorkflowRun(BaseModel):
 async def execute_and_save_copy_review(
     brief: str, run_id: UUID, cancellation: asyncio.Event | None = None
 ) -> WorkflowRun:
+    storage.create_run(
+        database(), run_id=run_id, workflow_id=COPY_REVIEW.id, brief=brief
+    )
     run = await run_copy_review(
         brief,
         run_id=run_id,
         record_event=record_workflow_event,
         cancellation=cancellation,
     )
-    WORKFLOW_RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    artifact = {**run.model_dump(mode="json"), "brief": brief}
-    artifact_path = WORKFLOW_RUNS_DIR / f"{run.run_id}.json"
-    with NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=WORKFLOW_RUNS_DIR, delete_on_close=False
-    ) as file:
-        json.dump(artifact, file, ensure_ascii=False)
-        file.close()
-        # Publish the complete file without overwriting an existing run.
-        artifact_path.hardlink_to(file.name)
+    if run.status == "cancelled":
+        record_workflow_event(
+            WorkflowStepEvent(
+                run_id=run_id,
+                step="workflow",
+                status="cancelled",
+                timestamp=datetime.now(UTC),
+            )
+        )
+    storage.save_result(database(), run)
+    event_bus.notify(run_id)
     return run
 
 
@@ -113,35 +123,18 @@ async def create_copy_review_run(
     return run
 
 
-def result_failure_marker(run_id: UUID) -> Path:
-    return WORKFLOW_EVENTS_DIR / f"{run_id}.result-unavailable"
-
-
 async def execute_background_copy_review(brief: str, run_id: UUID) -> None:
     try:
-        run = await execute_and_save_copy_review(
-            brief, run_id, _background_runs.get(run_id)
-        )
-        if run.status == "cancelled":
-            record_workflow_event(
-                WorkflowStepEvent(
-                    run_id=run_id,
-                    step="workflow",
-                    status="cancelled",
-                    timestamp=datetime.now(UTC),
-                )
-            )
-    except OSError:
+        await execute_and_save_copy_review(brief, run_id, _background_runs.get(run_id))
+    except (OSError, SQLAlchemyError):
         logger.exception("Could not save workflow run %s", run_id)
-        marker = result_failure_marker(run_id)
         try:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.touch()
-        except OSError:
+            storage.mark_result_unavailable(database(), run_id)
+            event_bus.notify(run_id)
+        except (OSError, SQLAlchemyError):
             logger.exception(
                 "Could not record storage failure for workflow run %s", run_id
             )
-
     finally:
         _background_runs.pop(run_id, None)
 
@@ -158,11 +151,10 @@ async def start_copy_review_run(
 
 @app.get("/workflows/copy-review/runs")
 async def list_copy_review_runs() -> list[WorkflowRunSummary]:
-    runs = []
-    for artifact_path in sorted(WORKFLOW_RUNS_DIR.glob("*.json")):
-        with artifact_path.open(encoding="utf-8") as file:
-            runs.append(WorkflowRunSummary(**json.load(file)))
-    return runs
+    return [
+        WorkflowRunSummary(run_id=run.run_id, status=run.status, provider=run.provider)
+        for run in storage.list_finished_runs(database())
+    ]
 
 
 @app.get(
@@ -173,16 +165,16 @@ async def list_copy_review_runs() -> list[WorkflowRunSummary]:
     },
 )
 async def get_copy_review_run(run_id: UUID) -> WorkflowRun:
-    artifact_path = WORKFLOW_RUNS_DIR / f"{run_id}.json"
-    try:
-        with artifact_path.open(encoding="utf-8") as file:
-            return WorkflowRun(**json.load(file))
-    except FileNotFoundError as exc:
-        if result_failure_marker(run_id).is_file():
-            raise HTTPException(
-                status_code=500, detail="Workflow result could not be saved."
-            ) from exc
-        raise HTTPException(status_code=404, detail="Workflow run not found.") from exc
+    run = storage.get_run(database(), run_id)
+    if run is None or run.status == "running":
+        raise HTTPException(status_code=404, detail="Workflow run not found.")
+    if run.status == "result_unavailable":
+        raise HTTPException(
+            status_code=500, detail="Workflow result could not be saved."
+        )
+    return WorkflowRun(
+        run_id=run.run_id, provider=run.provider, status=run.status, steps=run.steps
+    )
 
 
 @app.post(
@@ -212,48 +204,30 @@ async def cancel_copy_review_run(run_id: UUID) -> Response:
     response_model_exclude_none=True,
 )
 async def get_copy_review_events(run_id: UUID) -> list[WorkflowStepEvent]:
-    path = WORKFLOW_EVENTS_DIR / f"{run_id}.jsonl"
-    try:
-        with path.open("rb") as file:
-            return [
-                WorkflowStepEvent(**json.loads(line))
-                for line in file
-                if line.endswith(b"\n")
-            ]
-    except FileNotFoundError as exc:
-        raise HTTPException(
-            status_code=404, detail="Workflow events not found."
-        ) from exc
+    events = storage.events_after(database(), run_id)
+    if not events:
+        raise HTTPException(status_code=404, detail="Workflow events not found.")
+    return [event for _, event in events]
 
 
-async def stream_workflow_events(
-    path: Path, result: Path, failure: Path, cursor: int
-) -> AsyncIterator[str]:
+async def stream_workflow_events(run_id: UUID, cursor: int) -> AsyncIterator[str]:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + WORKFLOW_STREAM_TIMEOUT
-    offset = event_id = 0
     while True:
-        # Observe terminal state before draining so the final append cannot be missed.
-        terminal = result.is_file() or failure.is_file()
-        frames = []
-        with path.open("rb") as file:
-            file.seek(offset)
-            for line in file:
-                if not line.endswith(b"\n"):
-                    break
-                offset += len(line)
-                event_id += 1
-                if event_id > cursor:
-                    event = WorkflowStepEvent.model_validate_json(line)
-                    frames.append(
-                        f"id: {event_id}\ndata: {event.model_dump_json(exclude_none=True)}\n\n"
-                    )
-        for frame in frames:
-            yield frame
-        remaining = deadline - loop.time()
-        if terminal or remaining <= 0:
-            return
-        await asyncio.sleep(min(remaining, WORKFLOW_STREAM_POLL_INTERVAL))
+        with event_bus.subscribe(run_id) as changed:
+            # Observe terminal state before draining so the final event is sent.
+            terminal = storage.run_is_finished(database(), run_id)
+            for sequence, event in storage.events_after(database(), run_id, cursor):
+                cursor = sequence
+                yield (
+                    f"id: {sequence}\n"
+                    f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+                )
+            remaining = deadline - loop.time()
+            if terminal or remaining <= 0:
+                return
+            with suppress(TimeoutError):
+                await asyncio.wait_for(changed.wait(), remaining)
 
 
 @app.get(
@@ -278,16 +252,10 @@ async def get_copy_review_event_stream(
                 status_code=422, detail="Invalid Last-Event-ID."
             ) from exc
 
-    path = WORKFLOW_EVENTS_DIR / f"{run_id}.jsonl"
-    if not path.is_file():
+    if not storage.events_after(database(), run_id):
         raise HTTPException(status_code=404, detail="Workflow events not found.")
     return StreamingResponse(
-        stream_workflow_events(
-            path,
-            WORKFLOW_RUNS_DIR / f"{run_id}.json",
-            result_failure_marker(run_id),
-            cursor,
-        ),
+        stream_workflow_events(run_id, cursor),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache"},
     )

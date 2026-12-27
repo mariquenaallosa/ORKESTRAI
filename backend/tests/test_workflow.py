@@ -1,18 +1,20 @@
 import asyncio
 import json
+from uuid import UUID
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 
-from app import main
-from app.workflow import WorkflowStep, workflow_status
-
-
-@pytest.fixture(autouse=True)
-def event_storage(tmp_path_factory, monkeypatch):
-    events = tmp_path_factory.mktemp("workflow-events")
-    monkeypatch.setattr(main, "WORKFLOW_EVENTS_DIR", events, raising=False)
-    return events
+from app import main, storage
+from app.workflow import WorkflowRun, WorkflowStep, workflow_status
+from tests.conftest import (
+    all_saved_events,
+    all_saved_run_ids,
+    saved_events,
+    saved_run,
+)
 
 
 def post_workflow(*, raise_app_exceptions=True):
@@ -31,19 +33,32 @@ def post_workflow(*, raise_app_exceptions=True):
     return asyncio.run(request())
 
 
-def assert_saved(tmp_path, run):
-    artifact = tmp_path / f"{run['run_id']}.json"
-    assert list(tmp_path.iterdir()) == [artifact]
-    assert json.loads(artifact.read_text()) == {**run, "brief": "Write a coffee ad."}
+def assert_saved(run):
+    row = saved_run(run["run_id"])
+    assert row.brief == "Write a coffee ad."
+    assert (
+        WorkflowRun(
+            run_id=row.run_id, provider=row.provider, status=row.status, steps=row.steps
+        ).model_dump(mode="json")
+        == run
+    )
+    assert [summary["run_id"] for summary in list_workflows().json()] == [run["run_id"]]
 
 
-def read_events(path):
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+def fail_result_writes():
+    """Make saving a workflow result fail inside its database transaction."""
+
+    def fail(_connection, _cursor, statement, *_args):
+        if statement.startswith("UPDATE workflow_runs SET status=?, provider=?"):
+            raise OperationalError(statement, {}, Exception("disk full"))
+
+    engine = main.database()
+    event.listen(engine, "before_cursor_execute", fail)
+    return lambda: event.remove(engine, "before_cursor_execute", fail)
 
 
-def test_simulated_workflow(tmp_path, monkeypatch):
+def test_simulated_workflow(monkeypatch):
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
 
     response = post_workflow()
 
@@ -63,15 +78,14 @@ def test_simulated_workflow(tmp_path, monkeypatch):
             "output": "Sample review (not AI-generated).",
         },
     ]
-    assert_saved(tmp_path, run)
+    assert_saved(run)
 
 
 @pytest.mark.parametrize("fail_on_call", [None, 1, 2])
 def test_ollama_workflow_passes_the_draft_and_stops_on_failure(
-    tmp_path, monkeypatch, fail_on_call, event_storage
+    monkeypatch, fail_on_call
 ):
     monkeypatch.setenv("ORKESTRAI_PROVIDER", "ollama")
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
     prompts = []
 
     class Connection:
@@ -79,13 +93,9 @@ def test_ollama_workflow_passes_the_draft_and_stops_on_failure(
             pass
 
         def request(self, _method, _path, *, body, headers):
-            (path,) = event_storage.glob("*.jsonl")
-            events = read_events(path)
+            events = all_saved_events()
             expected_agent = "copywriter" if not prompts else "reviewer"
-            assert (events[-1]["step"], events[-1]["status"]) == (
-                expected_agent,
-                "started",
-            )
+            assert tuple(events[-1]) == (expected_agent, "started")
             prompts.append(json.loads(body))
 
         def getresponse(self):
@@ -134,8 +144,8 @@ def test_ollama_workflow_passes_the_draft_and_stops_on_failure(
             "status": "failed" if fail_on_call else "completed",
             "output": None if fail_on_call else "Clear and short.",
         }
-    assert_saved(tmp_path, run)
-    events = read_events(event_storage / f"{run['run_id']}.jsonl")
+    assert_saved(run)
+    events = saved_events(run["run_id"])
     assert all(event["run_id"] == run["run_id"] for event in events)
     assert all(event["timestamp"] for event in events)
     assert all(
@@ -159,21 +169,20 @@ def test_ollama_workflow_passes_the_draft_and_stops_on_failure(
     )
 
 
-def test_workflow_does_not_publish_partial_json_on_write_failure(tmp_path, monkeypatch):
+def test_workflow_does_not_publish_a_partial_result_on_write_failure(monkeypatch):
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
-    with monkeypatch.context() as write_failure:
-
-        def fail_after_partial_write(_artifact, file, **_kwargs):
-            file.write('{"run_id":')
-            file.flush()
-            raise OSError("simulated disk write failure")
-
-        write_failure.setattr(main.json, "dump", fail_after_partial_write)
+    restore = fail_result_writes()
+    try:
         response = post_workflow(raise_app_exceptions=False)
+    finally:
+        restore()
 
     assert response.status_code == 500
-    assert list(tmp_path.iterdir()) == []
+    assert list_workflows().json() == []
+    (run_id,) = all_saved_run_ids()
+    assert saved_run(run_id).status == "running"
+    assert saved_run(run_id).steps is None
+    assert get_workflow(run_id).status_code == 404
 
 
 @pytest.mark.parametrize("earlier_status", ["failed", "skipped"])
@@ -186,14 +195,12 @@ def test_later_success_does_not_hide_an_incomplete_required_step(earlier_status)
     assert workflow_status(steps) == "failed"
 
 
-def test_reads_saved_workflow_without_rerunning_it(tmp_path, monkeypatch):
+def test_reads_saved_workflow_without_rerunning_it(monkeypatch):
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
     created = post_workflow()
     assert created.status_code == 201
     run = created.json()
-    artifact = tmp_path / f"{run['run_id']}.json"
-    saved = artifact.read_bytes()
+    saved = saved_run(run["run_id"])
 
     async def unexpected_run(_brief):
         pytest.fail("Reading a stored run must not execute the workflow")
@@ -204,27 +211,25 @@ def test_reads_saved_workflow_without_rerunning_it(tmp_path, monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == run
-    assert list(tmp_path.iterdir()) == [artifact]
-    assert artifact.read_bytes() == saved
+    assert list_workflows().json() == [
+        {"run_id": run["run_id"], "status": "completed", "provider": "simulated"}
+    ]
+    assert saved_run(run["run_id"]) == saved
 
 
-def test_unknown_workflow_run_returns_404(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
-
+def test_unknown_workflow_run_returns_404():
     response = get_workflow("00000000-0000-4000-8000-000000000001")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Workflow run not found."}
-    assert not list(tmp_path.iterdir())
+    assert saved_run("00000000-0000-4000-8000-000000000001") is None
 
 
-def test_invalid_workflow_run_id_returns_422(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
-
+def test_invalid_workflow_run_id_returns_422():
     response = get_workflow("not-a-uuid")
 
     assert response.status_code == 422
-    assert not list(tmp_path.iterdir())
+    assert list_workflows().json() == []
 
 
 def get_workflow(run_id, *, events=False):
@@ -249,8 +254,7 @@ def list_workflows():
     return asyncio.run(request())
 
 
-def test_lists_saved_workflows_without_including_content(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
+def test_lists_saved_workflows_without_including_content(monkeypatch):
     summaries = [
         {
             "run_id": "00000000-0000-4000-8000-000000000001",
@@ -263,74 +267,83 @@ def test_lists_saved_workflows_without_including_content(tmp_path, monkeypatch):
             "provider": "ollama",
         },
     ]
+    engine = main.database()
     for run in reversed(summaries):
-        (tmp_path / f"{run['run_id']}.json").write_text(
-            json.dumps({**run, "brief": "Internal brief", "steps": []}),
-            encoding="utf-8",
+        storage.create_run(
+            engine,
+            run_id=UUID(run["run_id"]),
+            workflow_id="copy-review",
+            brief="Internal brief",
         )
-    (tmp_path / "partial.tmp").write_text("{", encoding="utf-8")
+        storage.save_result(engine, WorkflowRun(**run, steps=[]))
+    # Runs without a saved result are not listed.
+    storage.create_run(
+        engine,
+        run_id=UUID("00000000-0000-4000-8000-000000000003"),
+        workflow_id="copy-review",
+        brief="Still running",
+    )
+    unavailable = UUID("00000000-0000-4000-8000-000000000004")
+    storage.create_run(
+        engine, run_id=unavailable, workflow_id="copy-review", brief="Not saved"
+    )
+    storage.mark_result_unavailable(engine, unavailable)
 
     async def unexpected_run(_brief):
         pytest.fail("Listing stored runs must not execute the workflow")
 
     monkeypatch.setattr(main, "run_copy_review", unexpected_run)
-    before = {file.name: file.read_bytes() for file in tmp_path.iterdir()}
+    before = [saved_run(run["run_id"]) for run in summaries]
 
     response = list_workflows()
 
     assert response.status_code == 200
     assert response.json() == summaries
-    assert {file.name: file.read_bytes() for file in tmp_path.iterdir()} == before
+    assert [saved_run(run["run_id"]) for run in summaries] == before
 
 
-def test_lists_no_runs_before_storage_exists(tmp_path, monkeypatch):
-    runs = tmp_path / "missing"
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", runs)
-
+def test_lists_no_runs_before_any_run_is_saved():
     response = list_workflows()
 
     assert response.status_code == 200
     assert response.json() == []
-    assert not runs.exists()
 
 
-def test_reads_saved_events_in_order(tmp_path, monkeypatch, event_storage):
+def test_reads_saved_events_in_order(monkeypatch):
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
     created = post_workflow()
     assert created.status_code == 201
     run_id = created.json()["run_id"]
-    path = event_storage / f"{run_id}.jsonl"
-    events = read_events(path)
-    with path.open("a", encoding="utf-8") as file:
-        file.write('{"incomplete":')
-    before = path.read_bytes()
+    events = saved_events(run_id)
 
     response = get_workflow(run_id, events=True)
 
     assert response.status_code == 200
     assert response.json() == events
-    assert path.read_bytes() == before
+    assert [(event["step"], event["status"]) for event in events] == [
+        ("copywriter", "started"),
+        ("copywriter", "completed"),
+        ("reviewer", "started"),
+        ("reviewer", "completed"),
+    ]
+    assert saved_events(run_id) == events
 
 
-def test_missing_workflow_events_returns_404(event_storage):
+def test_missing_workflow_events_returns_404():
     response = get_workflow("00000000-0000-4000-8000-000000000001", events=True)
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Workflow events not found."}
-    assert not list(event_storage.iterdir())
+    assert all_saved_events() == []
 
 
 @pytest.mark.parametrize("failure_at", [None, "copywriter", "reviewer"])
-def test_background_run_sends_its_id_before_calling_provider(
-    tmp_path, monkeypatch, event_storage, failure_at
-):
+def test_background_run_sends_its_id_before_calling_provider(monkeypatch, failure_at):
     from app import workflow
     from app.agents import RegisteredAgent
     from app.copywriter import CopywriterRun
     from app.ollama import OllamaError
 
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
     sent = []
 
     async def copywriter(_brief):
@@ -342,8 +355,8 @@ def test_background_run_sends_its_id_before_calling_provider(
         ]
         assert len(response_body) == 1
         run_id = json.loads(response_body[0]["body"])["run_id"]
-        assert not list(tmp_path.iterdir())
-        events = read_events(event_storage / f"{run_id}.jsonl")
+        assert saved_run(run_id).status == "running"
+        events = saved_events(run_id)
         assert [(event["step"], event["status"]) for event in events] == [
             ("copywriter", "started")
         ]
@@ -414,16 +427,9 @@ def test_background_run_sends_its_id_before_calling_provider(
     asyncio.run(request())
 
 
-def test_background_result_write_failure_is_visible_by_run_id(
-    tmp_path, monkeypatch, event_storage
-):
+def test_background_result_write_failure_is_visible_by_run_id(monkeypatch):
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
-
-    def fail_result_write(_artifact, _file, **_kwargs):
-        raise OSError("simulated result write failure")
-
-    monkeypatch.setattr(main.json, "dump", fail_result_write)
+    restore = fail_result_writes()
 
     async def request():
         async with AsyncClient(
@@ -441,7 +447,11 @@ def test_background_result_write_failure_is_visible_by_run_id(
             assert detail.json() == {"detail": "Workflow result could not be saved."}
             assert events.status_code == 200
             assert events.json()[-1]["status"] == "completed"
-            assert (event_storage / f"{run_id}.result-unavailable").is_file()
-            assert not list(tmp_path.iterdir())
+            assert saved_run(run_id).status == "result_unavailable"
+            assert saved_run(run_id).steps is None
+            assert (await client.get("/workflows/copy-review/runs")).json() == []
 
-    asyncio.run(request())
+    try:
+        asyncio.run(request())
+    finally:
+        restore()

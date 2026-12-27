@@ -10,16 +10,14 @@ from app import main, workflow
 from app.agents import AGENTS
 from app.copywriter import COPYWRITER_ID
 from app.ollama import OllamaError
+from tests.conftest import all_saved_run_ids, saved_run
 
 RUNS = "/workflows/copy-review/runs"
 
 
 @pytest.fixture
-def storage(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
-    monkeypatch.setattr(main, "WORKFLOW_EVENTS_DIR", tmp_path)
+def simulated(monkeypatch):
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
-    return tmp_path
 
 
 @pytest.mark.parametrize(
@@ -32,7 +30,7 @@ def storage(tmp_path, monkeypatch):
         ("reviewer", True),
     ],
 )
-def test_cancel_background_run(storage, monkeypatch, phase, late_error):
+def test_cancel_background_run(simulated, monkeypatch, phase, late_error):
     run_id = uuid4()
     monkeypatch.setattr(main, "uuid4", lambda: run_id)
     agent = AGENTS[COPYWRITER_ID]
@@ -103,9 +101,9 @@ def test_cancel_background_run(storage, monkeypatch, phase, late_error):
             assert detail["steps"][1]["output"] is None
             assert bool(detail["steps"][0]["output"]) is (phase == "reviewer")
             assert (await client.get(RUNS)).json()[0]["status"] == "cancelled"
-            saved = (storage / f"{run_id}.json").read_bytes()
+            saved = saved_run(run_id)
             assert (await client.post(f"{path}/cancel")).status_code == 200
-            assert (storage / f"{run_id}.json").read_bytes() == saved
+            assert saved_run(run_id) == saved
             events = (await client.get(f"{path}/events")).json()
             assert [(event["step"], event["status"]) for event in events].count(
                 ("workflow", "cancelled")
@@ -125,7 +123,7 @@ def test_cancel_background_run(storage, monkeypatch, phase, late_error):
 
 @pytest.mark.parametrize("terminal", ["completed", "failed"])
 def test_cancel_does_not_change_existing_results_or_create_unknown_runs(
-    storage, monkeypatch, terminal
+    simulated, monkeypatch, terminal
 ):
     if terminal == "failed":
 
@@ -141,18 +139,17 @@ def test_cancel_does_not_change_existing_results_or_create_unknown_runs(
             transport=ASGITransport(app=main.app), base_url="http://test"
         ) as client:
             assert (await client.post(f"{RUNS}/{uuid4()}/cancel")).status_code == 404
-            assert not list(storage.iterdir())
+            assert all_saved_run_ids() == []
             sync_status = 201 if terminal == "completed" else 502
             for path, status in [(RUNS, sync_status), (f"{RUNS}/background", 202)]:
                 started = await client.post(path, json={"brief": "Test brief"})
                 assert started.status_code == status
                 run_id = started.json()["run_id"]
-                artifact = storage / f"{run_id}.json"
-                before = artifact.read_bytes()
+                before = saved_run(run_id)
                 response = await client.post(f"{RUNS}/{run_id}/cancel")
                 assert response.status_code == 409
                 assert response.json() == {"detail": "Workflow run already finished."}
-                assert artifact.read_bytes() == before
+                assert saved_run(run_id) == before
                 assert (await client.get(f"{RUNS}/{run_id}")).json()[
                     "status"
                 ] == terminal

@@ -1,22 +1,32 @@
 import asyncio
 import json
 from datetime import UTC, datetime
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
 
-from app import main, workflow
+from app import main, storage, workflow
+from tests.conftest import saved_run
 
 RUNS = "/workflows/copy-review/runs"
 
 
 @pytest.fixture
-def run_storage(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "WORKFLOW_RUNS_DIR", tmp_path)
-    monkeypatch.setattr(main, "WORKFLOW_EVENTS_DIR", tmp_path)
-    return uuid4(), tmp_path
+def run_storage():
+    return uuid4()
+
+
+def start_run(run_id):
+    storage.create_run(
+        main.database(), run_id=run_id, workflow_id="copy-review", brief="Test brief"
+    )
+
+
+def event(run_id, step, status):
+    return workflow.WorkflowStepEvent(
+        run_id=run_id, step=step, status=status, timestamp=datetime.now(UTC)
+    )
 
 
 async def get(path, cursor=None):
@@ -36,7 +46,7 @@ def parse_frames(body):
 
 
 def test_stream_delivers_before_workflow_finishes_and_replays(run_storage, monkeypatch):
-    run_id, root = run_storage
+    run_id = run_storage
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
 
     async def exercise():
@@ -86,7 +96,7 @@ def test_stream_delivers_before_workflow_finishes_and_replays(run_storage, monke
             )
             assert parse_frames(sent[1]["body"].decode())[0][0] == 1
             assert not job.done()
-            assert not (root / f"{run_id}.json").exists()
+            assert saved_run(run_id).status == "running"
             release_review.set()
 
         snapshot = await get(f"{RUNS}/{run_id}/events")
@@ -110,34 +120,41 @@ def test_stream_delivers_before_workflow_finishes_and_replays(run_storage, monke
 
 
 @pytest.mark.parametrize("terminal", ["result", "failure"])
-def test_stream_drains_final_complete_row_after_observing_terminal(
+def test_stream_drains_final_event_after_observing_terminal(
     run_storage, monkeypatch, terminal
 ):
-    run_id, root = run_storage
-    log = root / f"{run_id}.jsonl"
-    event = workflow.WorkflowStepEvent(
-        run_id=run_id, step="reviewer", status="completed", timestamp=datetime.now(UTC)
-    )
-    line = event.model_dump_json(exclude_none=True)
-    log.write_text(line[:10], encoding="utf-8")
-    marker = (
-        root / f"{run_id}.json"
-        if terminal == "result"
-        else main.result_failure_marker(run_id)
-    )
-    original = Path.is_file
+    run_id = run_storage
+    start_run(run_id)
+    first = event(run_id, "reviewer", "started")
+    last = event(run_id, "reviewer", "completed")
+    main.record_workflow_event(first)
+    original = storage.run_is_finished
 
-    def complete_on_terminal_check(path):
-        if path == marker and not original(path):
-            with log.open("a", encoding="utf-8") as file:
-                file.write(line[10:] + "\n" + '{"incomplete":')
-            marker.touch()
-        return original(path)
+    def finish_on_terminal_check(engine, checked_run_id):
+        if not original(engine, checked_run_id):
+            # The final event and terminal status land right at the check.
+            main.record_workflow_event(last)
+            if terminal == "result":
+                storage.save_result(
+                    engine,
+                    workflow.WorkflowRun(
+                        run_id=run_id,
+                        provider="simulated",
+                        status="completed",
+                        steps=[],
+                    ),
+                )
+            else:
+                storage.mark_result_unavailable(engine, run_id)
+        return original(engine, checked_run_id)
 
-    monkeypatch.setattr(Path, "is_file", complete_on_terminal_check)
+    monkeypatch.setattr(storage, "run_is_finished", finish_on_terminal_check)
     response = asyncio.run(get(f"{RUNS}/{run_id}/events/stream"))
     assert response.status_code == 200
-    assert parse_frames(response.text) == [(1, json.loads(line))]
+    assert parse_frames(response.text) == [
+        (1, json.loads(first.model_dump_json(exclude_none=True))),
+        (2, json.loads(last.model_dump_json(exclude_none=True))),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -152,27 +169,45 @@ def test_stream_drains_final_complete_row_after_observing_terminal(
     ],
 )
 def test_stream_validates_request(run_storage, run_id, cursor, status, detail):
-    response = asyncio.run(
-        get(f"{RUNS}/{run_id or run_storage[0]}/events/stream", cursor)
-    )
+    response = asyncio.run(get(f"{RUNS}/{run_id or run_storage}/events/stream", cursor))
     assert response.status_code == status
     if detail is not None:
         assert response.json() == {"detail": detail}
 
 
-def test_stream_times_out_without_a_terminal_file(run_storage, monkeypatch):
-    run_id, root = run_storage
-    main.record_workflow_event(
-        workflow.WorkflowStepEvent(
-            run_id=run_id,
-            step="copywriter",
-            status="started",
-            timestamp=datetime.now(UTC),
-        )
-    )
+def test_stream_times_out_without_a_terminal_status(run_storage, monkeypatch):
+    run_id = run_storage
+    start_run(run_id)
+    main.record_workflow_event(event(run_id, "copywriter", "started"))
     monkeypatch.setattr(main, "WORKFLOW_STREAM_TIMEOUT", 0, raising=False)
     response = asyncio.run(get(f"{RUNS}/{run_id}/events/stream"))
     assert response.status_code == 200
     assert [event_id for event_id, _ in parse_frames(response.text)] == [1]
-    assert not (root / f"{run_id}.json").exists()
-    assert not main.result_failure_marker(run_id).exists()
+    assert saved_run(run_id).status == "running"
+
+
+def test_stream_is_woken_by_the_event_bus_without_polling(run_storage, monkeypatch):
+    run_id = run_storage
+    start_run(run_id)
+    main.record_workflow_event(event(run_id, "copywriter", "started"))
+    # Only a bus notification can end the wait well before this timeout.
+    monkeypatch.setattr(main, "WORKFLOW_STREAM_TIMEOUT", 60)
+
+    async def exercise():
+        stream = asyncio.create_task(get(f"{RUNS}/{run_id}/events/stream"))
+        await asyncio.sleep(0.05)
+        assert not stream.done()
+        main.record_workflow_event(event(run_id, "copywriter", "completed"))
+        storage.save_result(
+            main.database(),
+            workflow.WorkflowRun(
+                run_id=run_id, provider="simulated", status="completed", steps=[]
+            ),
+        )
+        main.event_bus.notify(run_id)
+        return await asyncio.wait_for(stream, timeout=1)
+
+    response = asyncio.run(exercise())
+    assert [
+        (event_id, data["status"]) for event_id, data in parse_frames(response.text)
+    ] == [(1, "started"), (2, "completed")]
