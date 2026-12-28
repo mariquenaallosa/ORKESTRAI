@@ -20,10 +20,10 @@ Out of scope: condition, approval, parallel, wait, subworkflow and tool nodes; p
 
 ## Tasks
 
-- [ ] T1 S1,S2 — definitions store, validation, history, API (inline)
-- [ ] T2 S3,S5,S7 — generic execution, migration 0005, step id contract (inline)
-- [ ] T3 S4 — built-in workflows as read-only graphs (inline)
-- [ ] T4 S6 — Workflows page with React Flow (inline)
+- [x] T1 S1,S2 — definitions store, validation, history, API (inline) — 609ab04
+- [x] T2 S3,S5,S7 — generic execution, migration 0005, step id contract (inline) — ff41f11 (RED observed: 11 failing first)
+- [x] T3 S4 — built-in workflows as read-only graphs (inline) — folded into 609ab04
+- [x] T4 S6 — Workflows page with React Flow (inline) — next commit
 - [ ] T5 S8 — docs, full checks, independent verifier
 
 Route evidence: dependent units (frontend depends on API, execution on definitions); no writer trigger; parent writes inline.
@@ -31,3 +31,4 @@ Route evidence: dependent units (frontend depends on API, execution on definitio
 ## Log
 
 - L1 (2026-12-28) User approved the Phase 10 proposal, including `@xyflow/react`: "si".
+- L2 T1–T4 done. Backend 210 passed, ruff clean. Frontend lint/typecheck/33 tests/build. @xyflow/react 13.1.0 installed with npm (lock synced); v13 uses NodeChangeset/EdgeChangeset with `changes.applyTo(...)` instead of applyNodeChanges. The Workflows page is lazy-loaded so the main bundle stays under 500 kB. Decisions: definitions API under /workflow-definitions (validate and runs under /workflows as specified); built-in ids reserved; node id "workflow" reserved for run-level events; graph runs return `workflow_version`; generic nodes use no tools.

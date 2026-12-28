@@ -15,10 +15,14 @@ export type ToolUse = {
 
 export type DenialReason = 'not_assigned' | 'missing_permission'
 
-export type WorkflowId = 'copy-review' | 'create-reel'
+/** A built-in workflow (`copy-review`, `create-reel`) or a saved workflow graph's id. */
+export type WorkflowId = string
 
-/** The task a step or event belongs to. */
-export type StepName = 'copywriter' | 'reviewer' | 'render' | 'verify'
+/**
+ * The task a step or event belongs to: `copywriter` or `reviewer`, `render` or
+ * `verify`, or a node id in a saved workflow graph.
+ */
+export type StepName = string
 
 export type WorkflowStep = {
   agent: StepName
@@ -147,6 +151,40 @@ export type ToolSummary = {
 /** Agents each workflow runs, by workflow id. */
 export type WorkflowAgents = Record<string, string[]>
 
+export type WorkflowNode = {
+  id: string
+  type: 'agent'
+  agent: string
+  position: { x: number; y: number }
+}
+
+export type WorkflowEdge = { source: string; target: string }
+
+/** A workflow graph; `version` is the saved version an edit starts from. */
+export type WorkflowGraph = {
+  id: string
+  name: string
+  description: string
+  nodes: WorkflowNode[]
+  edges: WorkflowEdge[]
+  version: number
+}
+
+export type WorkflowSummary = {
+  id: string
+  name: string
+  description: string
+  version: number
+  builtin: boolean
+}
+
+export type WorkflowList = {
+  workflows: WorkflowSummary[]
+  issues: { file: string; error: string }[]
+}
+
+export type Validation = { valid: boolean; errors: string[] }
+
 export type Team = { id: string; name: string; description: string; members: string[] }
 
 export type TeamList = { teams: Team[]; issues: { file: string; error: string }[] }
@@ -262,6 +300,43 @@ export function updateTeam(team: Team): Promise<Team> {
   return sendJson(`/teams/${encodeURIComponent(team.id)}`, 'PUT', team)
 }
 
+function definitionPath(workflowId: string): string {
+  return `/workflow-definitions/${encodeURIComponent(workflowId)}`
+}
+
+export function listWorkflowDefinitions(): Promise<WorkflowList> {
+  return request('/workflow-definitions')
+}
+
+export function getWorkflowDefinition(workflowId: string): Promise<WorkflowGraph> {
+  return request(definitionPath(workflowId))
+}
+
+export function createWorkflowDefinition(graph: WorkflowGraph): Promise<WorkflowGraph> {
+  return sendJson('/workflow-definitions', 'POST', graph)
+}
+
+export function updateWorkflowDefinition(graph: WorkflowGraph): Promise<WorkflowGraph> {
+  return sendJson(definitionPath(graph.id), 'PUT', graph)
+}
+
+export function duplicateWorkflowDefinition(
+  workflowId: string,
+  copy: { id: string; name?: string },
+): Promise<WorkflowGraph> {
+  return sendJson(`${definitionPath(workflowId)}/duplicate`, 'POST', copy)
+}
+
+export function validateWorkflow(graph: WorkflowGraph): Promise<Validation> {
+  return sendJson('/workflows/validate', 'POST', graph)
+}
+
+export function startGraphRun(workflowId: string, brief: string): Promise<{ run_id: string }> {
+  return sendJson(`/workflows/${encodeURIComponent(workflowId)}/runs/background`, 'POST', {
+    brief,
+  })
+}
+
 export function listClients(): Promise<ClientList> {
   return request('/clients')
 }
@@ -335,7 +410,7 @@ export function reelFileUrl(runId: string, clientId: string, file: ReelFile): st
 }
 
 export function runPath(workflow: WorkflowId, runId: string): string {
-  return `/workflows/${workflow}/runs/${runId}`
+  return `/workflows/${encodeURIComponent(workflow)}/runs/${encodeURIComponent(runId)}`
 }
 
 async function cancelRun(workflow: WorkflowId, runId: string): Promise<void> {

@@ -3,6 +3,7 @@ import {
   Bot,
   Building2,
   Clapperboard,
+  GitFork,
   LayoutDashboard,
   type LucideIcon,
   Workflow,
@@ -16,6 +17,7 @@ const NAVIGATION: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/control', label: 'Control Center', icon: Workflow },
   { to: '/clients', label: 'Clients', icon: Building2 },
   { to: '/agents', label: 'Agents', icon: Bot },
+  { to: '/workflows', label: 'Workflows', icon: GitFork },
   { to: '/creative', label: 'Creative', icon: Clapperboard },
   { to: '/skills', label: 'Skills', icon: BookOpen },
 ]
