@@ -1,7 +1,9 @@
-type VinylProps = { size: number; rotation: number }
+import type { BrandColors } from '../../render/protocol.ts'
+
+type VinylProps = { size: number; rotation: number; colors: BrandColors }
 
 /** A record drawn with SVG, so no image asset or logo is needed. */
-export function Vinyl({ size, rotation }: VinylProps) {
+export function Vinyl({ size, rotation, colors }: VinylProps) {
   const grooves = [0.92, 0.82, 0.72, 0.62, 0.52]
   return (
     <svg
@@ -20,10 +22,10 @@ export function Vinyl({ size, rotation }: VinylProps) {
           strokeWidth={1.2}
         />
       ))}
-      <path d="M -70 -70 A 99 99 0 0 1 70 -70" stroke="#61DAFB33" strokeWidth={3} fill="none" />
-      <circle r={34} fill="#8798FF" />
-      <circle r={30} fill="none" stroke="#10141D" strokeWidth={1.5} />
-      <circle r={4} fill="#10141D" />
+      <path d="M -70 -70 A 99 99 0 0 1 70 -70" stroke={`${colors.accent}33`} strokeWidth={3} fill="none" />
+      <circle r={34} fill={colors.primary} />
+      <circle r={30} fill="none" stroke={colors.background} strokeWidth={1.5} />
+      <circle r={4} fill={colors.background} />
     </svg>
   )
 }

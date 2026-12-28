@@ -4,11 +4,15 @@
  */
 import { isAbsolute } from 'node:path'
 
-export const COMPOSITIONS = ['AldiscoReel'] as const
+export const COMPOSITIONS = ['BrandReel'] as const
 export type CompositionId = (typeof COMPOSITIONS)[number]
 
 export const TITLE_MAX_LENGTH = 60
 export const SUBTITLE_MAX_LENGTH = 120
+export const SLOGAN_MAX_LENGTH = 60
+export const COLOR_NAMES = ['background', 'surface', 'primary', 'accent', 'text', 'muted'] as const
+export type BrandColors = Record<(typeof COLOR_NAMES)[number], string>
+const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 
 export const EXIT_OK = 0
 export const EXIT_RENDER_FAILED = 1
@@ -18,7 +22,7 @@ export const EXIT_CANCELLED = 3
 export type RenderRequest = {
   composition: CompositionId
   output: string
-  props: { title: string; subtitle: string }
+  props: { title: string; subtitle: string; slogan: string; colors: BrandColors }
 }
 
 export type RenderEvent =
@@ -56,6 +60,27 @@ function boundedText(value: unknown, field: string, min: number, max: number): s
   return text
 }
 
+function parseColors(value: unknown): BrandColors {
+  if (!isRecord(value)) {
+    throw new InvalidRequest('colors must be an object.')
+  }
+  const extra = Object.keys(value).filter(
+    (key) => !(COLOR_NAMES as readonly string[]).includes(key),
+  )
+  if (extra.length > 0) {
+    throw new InvalidRequest(`Unknown colors: ${extra.join(', ')}.`)
+  }
+  const colors = {} as BrandColors
+  for (const name of COLOR_NAMES) {
+    const color = value[name]
+    if (typeof color !== 'string' || !HEX_COLOR.test(color)) {
+      throw new InvalidRequest(`colors.${name} must be a hex color like #10141D.`)
+    }
+    colors[name] = color
+  }
+  return colors
+}
+
 /** Validate the request JSON. Unknown keys are rejected so typos fail loudly. */
 export function parseRequest(raw: string): RenderRequest {
   let data: unknown
@@ -83,7 +108,9 @@ export function parseRequest(raw: string): RenderRequest {
   if (!isRecord(props)) {
     throw new InvalidRequest('props must be an object.')
   }
-  const extraProps = Object.keys(props).filter((key) => !['title', 'subtitle'].includes(key))
+  const extraProps = Object.keys(props).filter(
+    (key) => !['title', 'subtitle', 'slogan', 'colors'].includes(key),
+  )
   if (extraProps.length > 0) {
     throw new InvalidRequest(`Unknown props: ${extraProps.join(', ')}.`)
   }
@@ -93,6 +120,8 @@ export function parseRequest(raw: string): RenderRequest {
     props: {
       title: boundedText(props.title, 'title', 1, TITLE_MAX_LENGTH),
       subtitle: boundedText(props.subtitle, 'subtitle', 0, SUBTITLE_MAX_LENGTH),
+      slogan: boundedText(props.slogan, 'slogan', 1, SLOGAN_MAX_LENGTH),
+      colors: parseColors(props.colors),
     },
   }
 }

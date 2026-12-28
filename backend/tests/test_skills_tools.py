@@ -63,13 +63,13 @@ def test_lists_project_skills():
     assert response.json() == {
         "skills": [
             {
-                "id": "aldisco-reel",
-                "name": "aldisco-reel",
+                "id": "brand-reel",
+                "name": "brand-reel",
                 "description": (
-                    "Produce Aldisco reels that follow the brand identity and its "
-                    "restrictions. Use when rendering or reviewing an Aldisco video."
+                    "Produce brand reels that follow the active client's identity "
+                    "and restrictions. Use when rendering or reviewing a client video."
                 ),
-                "path": "skills/aldisco-reel/SKILL.md",
+                "path": "skills/brand-reel/SKILL.md",
             },
             {
                 "id": "copy-review",
@@ -116,9 +116,7 @@ def test_reports_invalid_skills_without_failing(tmp_path, monkeypatch):
     write_skill(
         skills, "copy-review", (REPO_SKILLS / "copy-review/SKILL.md").read_text()
     )
-    write_skill(
-        skills, "aldisco-reel", (REPO_SKILLS / "aldisco-reel/SKILL.md").read_text()
-    )
+    write_skill(skills, "brand-reel", (REPO_SKILLS / "brand-reel/SKILL.md").read_text())
     write_skill(skills, "no-front-matter", "# Just text\n")
     write_skill(skills, "wrong-name", "---\nname: other\ndescription: x\n---\nBody\n")
     write_skill(skills, "bad-yaml", "---\nname: [\n---\nBody\n")
@@ -136,7 +134,7 @@ def test_reports_invalid_skills_without_failing(tmp_path, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert [skill["id"] for skill in body["skills"]] == [
-        "aldisco-reel",
+        "brand-reel",
         "copy-review",
         "copywriting",
         "self-grant",
@@ -193,7 +191,7 @@ def test_lists_tools_and_agent_profiles():
             "id": "video-producer",
             "name": "Video Producer",
             "role": "Renders brand videos and checks their technical format.",
-            "skills": ["aldisco-reel"],
+            "skills": ["brand-reel"],
             "tools": ["remotion_render", "probe_media", "make_thumbnail"],
             "permissions": {
                 "render_video": True,

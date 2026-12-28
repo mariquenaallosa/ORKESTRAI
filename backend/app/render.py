@@ -17,9 +17,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from app.clients import BrandColors, ClientId, Slogan
+
 STUDIO_DIR = Path(__file__).resolve().parents[2] / "remotion-studio"
 RENDER_SCRIPT = STUDIO_DIR / "render" / "render.ts"
-COMPOSITION = "AldiscoReel"
+COMPOSITION = "BrandReel"
 # Tests replace this with a stand-in that speaks the same protocol.
 RENDER_COMMAND: tuple[str, ...] | None = None
 RENDER_TIMEOUT_SECONDS = 600
@@ -36,12 +38,20 @@ RenderErrorReason = Literal["failed", "timeout", "unavailable"]
 class ReelBrief(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    client_id: ClientId
     title: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)
     ]
     subtitle: Annotated[
         str, StringConstraints(strip_whitespace=True, max_length=120)
     ] = ""
+
+
+class ReelBrand(BaseModel):
+    """The active client's brand, from its validated profile."""
+
+    slogan: Slogan
+    colors: BrandColors
 
 
 class RenderProgress(BaseModel):
@@ -101,6 +111,7 @@ def _kill_group(process: asyncio.subprocess.Process) -> None:
 
 async def render_reel(
     brief: ReelBrief,
+    brand: ReelBrand,
     output: Path,
     *,
     on_progress: Callable[[RenderProgress], None],
@@ -119,7 +130,10 @@ async def render_reel(
     request = {
         "composition": COMPOSITION,
         "output": str(output),
-        "props": brief.model_dump(),
+        "props": {
+            **brief.model_dump(include={"title", "subtitle"}),
+            **brand.model_dump(),
+        },
     }
     try:
         process = await asyncio.create_subprocess_exec(

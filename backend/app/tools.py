@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -7,9 +8,11 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
+from app.clients import CLIENT_ID_PATTERN
 from app.profiles import AgentProfile
 from app.render import RENDER_TIMEOUT_SECONDS, ReelBrief
 
@@ -93,8 +96,15 @@ MediaFileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*\
 ImageFileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*\.jpg$")]
 MEDIA_COMMAND_TIMEOUT = 30
 # Media tools only work inside a run directory under this root. Each
-# create-reel run writes its files to PRODUCTIONS_DIR/<run_id>/.
+# create-reel run writes its files to PRODUCTIONS_DIR/<client_id>/<run_id>/.
 PRODUCTIONS_DIR = Path(__file__).resolve().parents[1] / "data" / "productions"
+
+
+def production_dir(client_id: str, run_id: UUID) -> Path:
+    """Return a run's folder inside its client's productions."""
+    if not re.fullmatch(CLIENT_ID_PATTERN, client_id):
+        raise ValueError("Invalid client id.")
+    return PRODUCTIONS_DIR / client_id / str(run_id)
 
 
 class ProbeMediaInput(BaseModel):
@@ -139,7 +149,12 @@ def _media_path(directory: str, name: str) -> Path:
     """Return a file path inside a run directory, refusing anything else."""
     root = PRODUCTIONS_DIR.resolve()
     folder = Path(directory).resolve()
-    if folder.parent != root or not folder.is_dir():
+    client = folder.parent
+    if (
+        client.parent != root
+        or not re.fullmatch(CLIENT_ID_PATTERN, client.name)
+        or not folder.is_dir()
+    ):
         raise ToolRunError("The media directory is not a production directory.")
     path = folder / name
     if path.is_symlink():

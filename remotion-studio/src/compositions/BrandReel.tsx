@@ -7,23 +7,24 @@ import {
   useVideoConfig,
 } from 'remotion'
 
+import type { BrandColors } from '../../render/protocol.ts'
 import { Vinyl } from '../components/Vinyl.tsx'
 
 export const REEL_WIDTH = 1080
 export const REEL_HEIGHT = 1920
 export const REEL_FPS = 30
 export const REEL_DURATION_IN_FRAMES = 15 * REEL_FPS
-/** An approved Aldisco slogan from the master plan. */
-export const SLOGAN = 'Lo viejo sí funciona.'
-
-export type AldiscoReelProps = {
+/** The brand comes from the client's profile; nothing here is client specific. */
+export type BrandReelProps = {
   title: string
   subtitle: string
+  slogan: string
+  colors: BrandColors
 }
 
 const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif'
 
-export function AldiscoReel({ title, subtitle }: AldiscoReelProps) {
+export function BrandReel({ title, subtitle, slogan, colors }: BrandReelProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
 
@@ -44,9 +45,9 @@ export function AldiscoReel({ title, subtitle }: AldiscoReelProps) {
   return (
     <AbsoluteFill
       style={{
-        background: 'radial-gradient(circle at 50% 35%, #1A2230 0%, #10141D 70%)',
+        background: `radial-gradient(circle at 50% 35%, ${colors.surface} 0%, ${colors.background} 70%)`,
         fontFamily: FONT,
-        color: '#E8EDF5',
+        color: colors.text,
         opacity: fadeOut,
       }}
     >
@@ -58,7 +59,7 @@ export function AldiscoReel({ title, subtitle }: AldiscoReelProps) {
         }}
       >
         <div style={{ transform: `scale(${vinylIn})` }}>
-          <Vinyl size={720} rotation={(frame / fps) * 200} />
+          <Vinyl size={720} rotation={(frame / fps) * 200} colors={colors} />
         </div>
       </AbsoluteFill>
 
@@ -88,7 +89,7 @@ export function AldiscoReel({ title, subtitle }: AldiscoReelProps) {
             margin: '36px 0 0',
             fontSize: 52,
             lineHeight: 1.25,
-            color: '#94A3B8',
+            color: colors.muted,
             opacity: subtitleOpacity,
           }}
         >
@@ -104,12 +105,12 @@ export function AldiscoReel({ title, subtitle }: AldiscoReelProps) {
             margin: 0,
             fontSize: 60,
             fontWeight: 700,
-            color: '#61DAFB',
+            color: colors.accent,
             opacity: frame >= sloganStart ? sloganIn : 0,
             transform: `scale(${0.9 + 0.1 * sloganIn})`,
           }}
         >
-          {SLOGAN}
+          {slogan}
         </p>
       </AbsoluteFill>
     </AbsoluteFill>

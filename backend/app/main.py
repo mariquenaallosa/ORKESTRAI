@@ -13,6 +13,7 @@ from fastapi import (
     FastAPI,
     Header,
     HTTPException,
+    Query,
     Response,
     UploadFile,
 )
@@ -459,19 +460,27 @@ def event_stream(
 REELS = f"/workflows/{CREATE_REEL.id}/runs"
 
 
+ClientQuery = Annotated[clients.ClientId, Query()]
+
+
 async def execute_and_save_reel(
-    brief: ReelBrief, run_id: UUID, cancellation: asyncio.Event | None = None
+    brief: ReelBrief,
+    client: clients.Client,
+    run_id: UUID,
+    cancellation: asyncio.Event | None = None,
 ) -> WorkflowRun:
     storage.create_run(
         database(),
         run_id=run_id,
         workflow_id=CREATE_REEL.id,
         brief=brief.model_dump_json(),
+        client_id=client.id,
     )
     run = await run_create_reel(
         brief,
+        client=client,
         run_id=run_id,
-        output_dir=tools.PRODUCTIONS_DIR / str(run_id),
+        output_dir=tools.production_dir(client.id, run_id),
         record_event=record_workflow_event,
         cancellation=cancellation,
     )
@@ -479,11 +488,13 @@ async def execute_and_save_reel(
     return run
 
 
-async def execute_background_reel(brief: ReelBrief, run_id: UUID) -> None:
+async def execute_background_reel(
+    brief: ReelBrief, client: clients.Client, run_id: UUID
+) -> None:
     try:
         await run_in_background(
             run_id,
-            execute_and_save_reel(brief, run_id, _background_runs.get(run_id)),
+            execute_and_save_reel(brief, client, run_id, _background_runs.get(run_id)),
         )
     finally:
         _active_renders.discard(run_id)
@@ -492,25 +503,30 @@ async def execute_background_reel(brief: ReelBrief, run_id: UUID) -> None:
 @app.post(
     f"{REELS}/background",
     status_code=202,
-    responses={409: {"description": "A render is already running"}},
+    responses={
+        **CLIENT_NOT_FOUND,
+        409: {"description": "A render is already running"},
+    },
 )
 async def start_reel_run(
     request: ReelBrief, background_tasks: BackgroundTasks
 ) -> AcceptedWorkflowRun:
+    client = client_or_404(request.client_id)
     if len(_active_renders) >= MAX_CONCURRENT_RENDERS:
         raise HTTPException(status_code=409, detail="A render is already running.")
     run_id = uuid4()
     _active_renders.add(run_id)
     _background_runs[run_id] = asyncio.Event()
-    background_tasks.add_task(execute_background_reel, request, run_id)
+    background_tasks.add_task(execute_background_reel, request, client, run_id)
     return AcceptedWorkflowRun(run_id=run_id)
 
 
 @app.get(REELS)
-async def list_reel_runs() -> list[WorkflowRunSummary]:
+async def list_reel_runs(client_id: ClientQuery) -> list[WorkflowRunSummary]:
+    # Reels are listed per client only, so no client sees another's runs.
     return [
         WorkflowRunSummary(run_id=run.run_id, status=run.status, provider=run.provider)
-        for run in storage.list_finished_runs(database(), CREATE_REEL.id)
+        for run in storage.list_finished_runs(database(), CREATE_REEL.id, client_id)
     ]
 
 
@@ -569,17 +585,22 @@ async def get_reel_event_stream(
         404: {"description": "File not found"},
     },
 )
-async def get_reel_file(run_id: UUID, name: str) -> FileResponse:
+async def get_reel_file(
+    run_id: UUID, name: str, client_id: ClientQuery
+) -> FileResponse:
     # Only known file names are served; the name never becomes a free path.
     media_type = MEDIA_FILES.get(name)
-    path = tools.PRODUCTIONS_DIR / str(run_id) / name
     run = workflow_run(CREATE_REEL.id, run_id)
+    # A run's files are served only to its own client, from its own folder.
     # Files of a running render may be incomplete, so they are not served yet.
     if (
         media_type is None
         or run is None
+        or run.client_id != client_id
         or run.status == "running"
-        or not path.is_file()
     ):
+        raise HTTPException(status_code=404, detail="File not found.")
+    path = tools.production_dir(client_id, run_id) / name
+    if path.is_symlink() or not path.is_file():
         raise HTTPException(status_code=404, detail="File not found.")
     return FileResponse(path, media_type=media_type)

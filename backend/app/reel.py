@@ -1,4 +1,4 @@
-"""The create-reel workflow: render the Aldisco reel, then verify it."""
+"""The create-reel workflow: render a client's brand reel, then verify it."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -10,11 +10,18 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.catalog import Catalog, get_catalog
+from app.clients import Client
 from app.orchestrator.executor import execute_plan
 from app.orchestrator.plan import TaskContext, TaskError, TaskSpec, WorkflowDefinition
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
-from app.render import ReelBrief, RenderCancelled, RenderError, RenderProgress
+from app.render import (
+    ReelBrand,
+    ReelBrief,
+    RenderCancelled,
+    RenderError,
+    RenderProgress,
+)
 from app.render import render_reel as default_render
 from app.tools import (
     REMOTION_RENDER,
@@ -38,7 +45,7 @@ RENDER_PROVIDER = "remotion"
 VIDEO_FILE = "reel.mp4"
 THUMBNAIL_FILE = "thumbnail.jpg"
 MEDIA_FILES = {VIDEO_FILE: "video/mp4", THUMBNAIL_FILE: "image/jpeg"}
-# The AldiscoReel composition's format, checked after every render.
+# The BrandReel composition's format, checked after every render.
 EXPECTED_FORMAT = {"width": 1080, "height": 1920, "fps": 30.0, "codec": "h264"}
 EXPECTED_SECONDS = 15.0
 DURATION_TOLERANCE_SECONDS = 0.5
@@ -56,6 +63,7 @@ class Renderer(Protocol):
     def __call__(
         self,
         brief: ReelBrief,
+        brand: ReelBrand,
         output: Path,
         *,
         on_progress: Callable[[RenderProgress], None],
@@ -77,9 +85,15 @@ def matches_expected_format(info: MediaInfo) -> bool:
     )
 
 
+def client_brand(client: Client) -> ReelBrand:
+    """The only client context the render gets: its first slogan and colors."""
+    return ReelBrand(slogan=client.slogans[0], colors=client.colors)
+
+
 async def run_create_reel(
     brief: ReelBrief,
     *,
+    client: Client,
     run_id: UUID,
     output_dir: Path,
     record_event: Callable[[WorkflowStepEvent], None],
@@ -87,6 +101,8 @@ async def run_create_reel(
     catalog: Catalog | None = None,
     render: Renderer = default_render,
 ) -> WorkflowRun:
+    if brief.client_id != client.id:
+        raise ValueError("The brief belongs to another client.")
     catalog = catalog or get_catalog()
     profile = catalog.profiles[VIDEO_PRODUCER]
     tool_uses: dict[str, list[ToolUse]] = {task.id: [] for task in CREATE_REEL.tasks}
@@ -129,6 +145,7 @@ async def run_create_reel(
         try:
             await render(
                 brief,
+                client_brand(client),
                 output_dir / VIDEO_FILE,
                 on_progress=lambda update: emit(
                     "render", "progress", progress=update.progress

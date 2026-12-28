@@ -21,6 +21,8 @@ workflow_runs = Table(
     metadata,
     Column("run_id", String(36), primary_key=True),
     Column("workflow_id", String, nullable=False),
+    # The client a run produces for; NULL for runs that belong to no client.
+    Column("client_id", String),
     Column("brief", Text, nullable=False),
     Column("status", String, nullable=False),
     Column("provider", String),

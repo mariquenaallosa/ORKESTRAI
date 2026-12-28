@@ -11,12 +11,20 @@ from app.workflow import WorkflowRun, WorkflowStepEvent
 TERMINAL_RUN_STATUSES = (*FINISHED_RUN_STATUSES, "result_unavailable")
 
 
-def create_run(engine: Engine, *, run_id: UUID, workflow_id: str, brief: str) -> None:
+def create_run(
+    engine: Engine,
+    *,
+    run_id: UUID,
+    workflow_id: str,
+    brief: str,
+    client_id: str | None = None,
+) -> None:
     with engine.begin() as connection:
         connection.execute(
             insert(workflow_runs).values(
                 run_id=str(run_id),
                 workflow_id=workflow_id,
+                client_id=client_id,
                 brief=brief,
                 status="running",
                 created_at=datetime.now(UTC),
@@ -54,22 +62,22 @@ def get_run(engine: Engine, run_id: UUID) -> Row | None:
         ).first()
 
 
-def list_finished_runs(engine: Engine, workflow_id: str) -> list[Row]:
+def list_finished_runs(
+    engine: Engine, workflow_id: str, client_id: str | None = None
+) -> list[Row]:
+    """List a workflow's finished runs, only the client's when one is given."""
+    query = select(
+        workflow_runs.c.run_id,
+        workflow_runs.c.status,
+        workflow_runs.c.provider,
+    ).where(
+        workflow_runs.c.status.in_(FINISHED_RUN_STATUSES),
+        workflow_runs.c.workflow_id == workflow_id,
+    )
+    if client_id is not None:
+        query = query.where(workflow_runs.c.client_id == client_id)
     with engine.connect() as connection:
-        return list(
-            connection.execute(
-                select(
-                    workflow_runs.c.run_id,
-                    workflow_runs.c.status,
-                    workflow_runs.c.provider,
-                )
-                .where(
-                    workflow_runs.c.status.in_(FINISHED_RUN_STATUSES),
-                    workflow_runs.c.workflow_id == workflow_id,
-                )
-                .order_by(workflow_runs.c.run_id)
-            )
-        )
+        return list(connection.execute(query.order_by(workflow_runs.c.run_id)))
 
 
 def run_is_finished(engine: Engine, run_id: UUID) -> bool:

@@ -24,12 +24,12 @@ describe('CreativePage', () => {
       }
       if (url === `${REELS}/${RUN_ID}/events/stream`) {
         return eventStream([
-          { id: 1, data: event('render', 'started', { skills: ['aldisco-reel'] }) },
+          { id: 1, data: event('render', 'started', { skills: ['brand-reel'] }) },
           { id: 2, data: event('render', 'progress', { progress: 0.25 }) },
           { id: 3, data: event('render', 'progress', { progress: 1 }) },
           { id: 4, data: event('render', 'tool_completed', { tool: 'remotion_render' }) },
           { id: 5, data: event('render', 'completed') },
-          { id: 6, data: event('verify', 'started', { skills: ['aldisco-reel'] }) },
+          { id: 6, data: event('verify', 'started', { skills: ['brand-reel'] }) },
           { id: 7, data: event('verify', 'tool_completed', { tool: 'probe_media' }) },
           { id: 8, data: event('verify', 'completed') },
         ])

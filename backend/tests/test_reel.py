@@ -9,13 +9,20 @@ from uuid import UUID, uuid4
 import pytest
 from httpx2 import ASGITransport, AsyncClient
 
-from app import main, render, storage, tools
+from app import clients, main, render, storage, tools
 from app.profiles import AgentProfile
-from app.render import ReelBrief, RenderCancelled, RenderError, RenderProgress
+from app.render import (
+    ReelBrand,
+    ReelBrief,
+    RenderCancelled,
+    RenderError,
+    RenderProgress,
+)
 from app.tools import TOOLS, ToolDenied, ToolFailed, invoke_tool
 from tests.conftest import saved_events, saved_run
 
 REELS = "/workflows/create-reel/runs"
+ALDISCO = "?client_id=aldisco"
 FAKE_RENDER = Path(__file__).with_name("fake_render.py")
 
 pytestmark = pytest.mark.skipif(
@@ -64,12 +71,18 @@ async def wait_until(condition, timeout=10):
 # --- Render adapter ----------------------------------------------------------
 
 
+def aldisco_brand():
+    aldisco = clients.get_client("aldisco")
+    return ReelBrand(slogan=aldisco.slogans[0], colors=aldisco.colors)
+
+
 def run_render(title, output, *, cancellation=None, timeout=10):
     progress: list[RenderProgress] = []
 
     async def go():
         await render.render_reel(
-            ReelBrief(title=title, subtitle="Sub"),
+            ReelBrief(client_id="aldisco", title=title, subtitle="Sub"),
+            aldisco_brand(),
             output,
             on_progress=progress.append,
             cancellation=cancellation,
@@ -78,6 +91,16 @@ def run_render(title, output, *, cancellation=None, timeout=10):
 
     asyncio.run(go())
     return progress
+
+
+ALDISCO_COLORS = {
+    "background": "#10141D",
+    "surface": "#1A2230",
+    "primary": "#8798FF",
+    "accent": "#61DAFB",
+    "text": "#E8EDF5",
+    "muted": "#94A3B8",
+}
 
 
 def test_render_reports_real_progress_and_writes_the_video(
@@ -94,9 +117,14 @@ def test_render_reports_real_progress_and_writes_the_video(
     assert progress[-1].rendered_frames == 450
     assert output.stat().st_size > 0
     assert json.loads(log.read_text()) == {
-        "composition": "AldiscoReel",
+        "composition": "BrandReel",
         "output": str(output),
-        "props": {"title": "Aldisco", "subtitle": "Sub"},
+        "props": {
+            "title": "Aldisco",
+            "subtitle": "Sub",
+            "slogan": "Lo viejo sí funciona.",
+            "colors": ALDISCO_COLORS,
+        },
     }
 
 
@@ -156,7 +184,8 @@ def test_render_kills_children_left_behind_by_the_adapter(fake_renderer, tmp_pat
         start = loop.time()
         with pytest.raises(RenderError):
             await render.render_reel(
-                ReelBrief(title="orphan", subtitle=""),
+                ReelBrief(client_id="aldisco", title="orphan", subtitle=""),
+                aldisco_brand(),
                 tmp_path / "reel.mp4",
                 on_progress=lambda _: None,
                 timeout=10,
@@ -180,7 +209,8 @@ def test_render_cancellation_stops_the_process(fake_renderer, tmp_path):
         canceller = asyncio.create_task(cancel_after_progress())
         with pytest.raises(RenderCancelled):
             await render.render_reel(
-                ReelBrief(title="slow", subtitle=""),
+                ReelBrief(client_id="aldisco", title="slow", subtitle=""),
+                aldisco_brand(),
                 tmp_path / "reel.mp4",
                 on_progress=progress.append,
                 cancellation=cancellation,
@@ -205,8 +235,8 @@ MEDIA_PROFILE = AgentProfile(
 
 @pytest.fixture
 def run_dir(productions, reel_video):
-    directory = productions / "run"
-    directory.mkdir()
+    directory = productions / "aldisco" / "run"
+    directory.mkdir(parents=True)
     shutil.copyfile(reel_video, directory / "reel.mp4")
     return directory
 
@@ -242,11 +272,17 @@ def test_probe_media_only_reads_known_files_in_the_directory(run_dir, file):
         )
 
 
-@pytest.mark.parametrize("where", ["outside", "root", "dotdot"])
+@pytest.mark.parametrize("where", ["outside", "root", "client", "nested", "dotdot"])
 def test_media_tools_only_use_production_directories(run_dir, reel_video, where):
+    nested = run_dir / "nested"
+    nested.mkdir()
+    shutil.copyfile(reel_video, nested / "reel.mp4")
+    shutil.copyfile(reel_video, run_dir.parent / "reel.mp4")
     directory = {
         "outside": str(reel_video.parent),
-        "root": str(run_dir.parent),
+        "root": str(run_dir.parent.parent),
+        "client": str(run_dir.parent),
+        "nested": str(nested),
         "dotdot": f"{run_dir}/../../{reel_video.parent.name}",
     }[where]
     with pytest.raises(ToolFailed):
@@ -334,9 +370,15 @@ def test_tools_endpoint_lists_media_tools():
 # --- create-reel workflow ----------------------------------------------------
 
 
-async def start_reel(http, title="Aldisco Summer Session", subtitle="Vinyl culture"):
+async def start_reel(
+    http,
+    title="Aldisco Summer Session",
+    subtitle="Vinyl culture",
+    client_id="aldisco",
+):
     return await http.post(
-        f"{REELS}/background", json={"title": title, "subtitle": subtitle}
+        f"{REELS}/background",
+        json={"client_id": client_id, "title": title, "subtitle": subtitle},
     )
 
 
@@ -348,11 +390,12 @@ def test_create_reel_renders_verifies_and_serves_the_files(fake_renderer, produc
             run_id = accepted.json()["run_id"]
             detail = await http.get(f"{REELS}/{run_id}")
             events = await http.get(f"{REELS}/{run_id}/events")
-            video = await http.get(f"{REELS}/{run_id}/files/reel.mp4")
-            thumbnail = await http.get(f"{REELS}/{run_id}/files/thumbnail.jpg")
-            unknown = await http.get(f"{REELS}/{run_id}/files/brief.json")
-            traversal = await http.get(f"{REELS}/{run_id}/files/..%2Freel.mp4")
-            listed = await http.get(REELS)
+            files = f"{REELS}/{run_id}/files"
+            video = await http.get(f"{files}/reel.mp4{ALDISCO}")
+            thumbnail = await http.get(f"{files}/thumbnail.jpg{ALDISCO}")
+            unknown = await http.get(f"{files}/brief.json{ALDISCO}")
+            traversal = await http.get(f"{files}/..%2Freel.mp4{ALDISCO}")
+            listed = await http.get(REELS + ALDISCO)
             return run_id, detail, events, video, thumbnail, unknown, traversal, listed
 
     run_id, detail, events, video, thumbnail, unknown, traversal, listed = asyncio.run(
@@ -367,7 +410,7 @@ def test_create_reel_renders_verifies_and_serves_the_files(fake_renderer, produc
         "agent": "render",
         "status": "completed",
         "output": "reel.mp4",
-        "skills": ["aldisco-reel"],
+        "skills": ["brand-reel"],
         "tools": [
             {"tool": "remotion_render", "status": "completed",
              "output": {"file": "reel.mp4"}, "reason": None},
@@ -398,7 +441,7 @@ def test_create_reel_renders_verifies_and_serves_the_files(fake_renderer, produc
     ]
     assert video.status_code == 200
     assert video.headers["content-type"] == "video/mp4"
-    assert video.content == (productions / run_id / "reel.mp4").read_bytes()
+    assert video.content == (productions / "aldisco" / run_id / "reel.mp4").read_bytes()
     assert thumbnail.headers["content-type"] == "image/jpeg"
     assert unknown.status_code == 404
     assert traversal.status_code == 404
@@ -406,9 +449,11 @@ def test_create_reel_renders_verifies_and_serves_the_files(fake_renderer, produc
         {"run_id": run_id, "status": "completed", "provider": "remotion"}
     ]
     assert json.loads(saved_run(UUID(run_id)).brief) == {
+        "client_id": "aldisco",
         "title": "Aldisco Summer Session",
         "subtitle": "Vinyl culture",
     }
+    assert saved_run(UUID(run_id)).client_id == "aldisco"
 
 
 def test_render_failure_fails_the_step_and_skips_verification(fake_renderer):
@@ -487,9 +532,10 @@ def test_cancel_stops_the_render_and_a_second_render_waits(fake_renderer, monkey
             )
             busy = await start_reel(http)
             # A file being written is not served while the run is running.
-            (tools.PRODUCTIONS_DIR / str(run_id) / "reel.mp4").write_bytes(b"partial")
-            partial = await http.get(f"{REELS}/{run_id}/files/reel.mp4")
-            (tools.PRODUCTIONS_DIR / str(run_id) / "reel.mp4").unlink()
+            video = tools.PRODUCTIONS_DIR / "aldisco" / str(run_id) / "reel.mp4"
+            video.write_bytes(b"partial")
+            partial = await http.get(f"{REELS}/{run_id}/files/reel.mp4{ALDISCO}")
+            video.unlink()
             cancel = await http.post(f"{REELS}/{run_id}/cancel")
             accepted = await first
             detail = await http.get(f"{REELS}/{run_id}")
@@ -510,7 +556,7 @@ def test_cancel_stops_the_render_and_a_second_render_waits(fake_renderer, monkey
     ]
     assert saved_events(run_id)[-1]["step"] == "workflow"
     assert again.status_code == 200
-    assert not (tools.PRODUCTIONS_DIR / str(run_id) / "reel.mp4").exists()
+    assert not (tools.PRODUCTIONS_DIR / "aldisco" / str(run_id) / "reel.mp4").exists()
 
 
 def storage_events(run_id):
@@ -523,14 +569,22 @@ def test_reel_input_is_validated():
             blank = await start_reel(http, title="   ")
             long = await start_reel(http, title="x" * 61)
             extra = await http.post(
-                f"{REELS}/background", json={"title": "A", "logo": "x.png"}
+                f"{REELS}/background",
+                json={"client_id": "aldisco", "title": "A", "logo": "x.png"},
             )
-            return blank, long, extra
+            no_client = await http.post(f"{REELS}/background", json={"title": "A"})
+            unsafe = await start_reel(http, client_id="../aldisco")
+            unknown = await start_reel(http, client_id="nobody")
+            return blank, long, extra, no_client, unsafe, unknown
 
-    blank, long, extra = asyncio.run(go())
+    blank, long, extra, no_client, unsafe, unknown = asyncio.run(go())
     assert blank.status_code == 422
     assert long.status_code == 422
     assert extra.status_code == 422
+    assert no_client.status_code == 422
+    assert unsafe.status_code == 422
+    assert unknown.status_code == 404
+    assert unknown.json() == {"detail": "Client not found."}
 
 
 def test_workflows_do_not_share_runs(fake_renderer, monkeypatch):
@@ -551,7 +605,7 @@ def test_workflows_do_not_share_runs(fake_renderer, monkeypatch):
                 await http.get(f"/workflows/copy-review/runs/{reel_id}/events"),
                 await http.get(f"{REELS}/{copy_id}"),
                 await http.get(f"{REELS}/{copy_id}/events"),
-                await http.get(f"{REELS}/{copy_id}/files/reel.mp4"),
+                await http.get(f"{REELS}/{copy_id}/files/reel.mp4{ALDISCO}"),
             )
 
     _, copy_id, copy_list, *wrong = asyncio.run(go())
@@ -568,3 +622,89 @@ def test_progress_is_stored_with_the_event(fake_renderer):
     progress = [e["progress"] for e in saved_events(run_id) if "progress" in e]
     assert progress == [0.0, 0.5, 1.0]
     assert saved_run(run_id).workflow_id == "create-reel"
+
+
+# --- Client isolation --------------------------------------------------------
+
+SECOND_CLIENT = {
+    "id": "test-label",
+    "name": "Test Label",
+    "colors": {
+        "background": "#101010",
+        "surface": "#202020",
+        "primary": "#FF8800",
+        "accent": "#00AA88",
+        "text": "#FAFAFA",
+        "muted": "#A0A0A0",
+    },
+    "slogans": ["Test slogan."],
+}
+
+
+def test_clients_produce_isolated_reels(
+    fake_renderer, productions, tmp_path, monkeypatch
+):
+    log = tmp_path / "request.json"
+    monkeypatch.setenv("FAKE_REQUEST_LOG", str(log))
+
+    async def render_for(http, client_id):
+        run_id = (await start_reel(http, client_id=client_id)).json()["run_id"]
+        return run_id, json.loads(log.read_text())["props"]
+
+    async def go():
+        async with client() as http:
+            assert (await http.post("/clients", json=SECOND_CLIENT)).status_code == 201
+            aldisco_id, aldisco_props = await render_for(http, "aldisco")
+            label_id, label_props = await render_for(http, "test-label")
+            responses = {
+                "aldisco_list": await http.get(REELS + ALDISCO),
+                "label_list": await http.get(f"{REELS}?client_id=test-label"),
+                "own": await http.get(f"{REELS}/{label_id}/files/reel.mp4"
+                                      "?client_id=test-label"),
+                "cross": await http.get(f"{REELS}/{aldisco_id}/files/reel.mp4"
+                                        "?client_id=test-label"),
+                "no_client": await http.get(f"{REELS}/{aldisco_id}/files/reel.mp4"),
+                "unsafe_list": await http.get(f"{REELS}?client_id=..%2Faldisco"),
+                "unscoped_list": await http.get(REELS),
+            }  # fmt: skip
+            return aldisco_id, aldisco_props, label_id, label_props, responses
+
+    aldisco_id, aldisco_props, label_id, label_props, responses = asyncio.run(go())
+
+    # Each run writes only inside its own client's folder.
+    assert (productions / "aldisco" / aldisco_id / "reel.mp4").is_file()
+    assert (productions / "test-label" / label_id / "reel.mp4").is_file()
+    assert sorted(p.name for p in (productions / "aldisco").iterdir()) == [aldisco_id]
+    assert sorted(p.name for p in (productions / "test-label").iterdir()) == [label_id]
+    # The render receives only the active client's brand.
+    assert aldisco_props["slogan"] == "Lo viejo sí funciona."
+    assert aldisco_props["colors"] == ALDISCO_COLORS
+    assert label_props["slogan"] == "Test slogan."
+    assert label_props["colors"] == SECOND_CLIENT["colors"]
+    # Listings and files are scoped to one client.
+    assert [r["run_id"] for r in responses["aldisco_list"].json()] == [aldisco_id]
+    assert [r["run_id"] for r in responses["label_list"].json()] == [label_id]
+    assert responses["own"].status_code == 200
+    assert responses["cross"].status_code == 404
+    assert responses["no_client"].status_code == 422
+    assert responses["unsafe_list"].status_code == 422
+    assert responses["unscoped_list"].status_code == 422
+
+
+def test_a_symlinked_client_production_folder_is_refused(run_dir, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    shutil.copyfile(run_dir / "reel.mp4", outside / "reel.mp4")
+    linked = run_dir.parent.parent / "linked"
+    linked.symlink_to(outside, target_is_directory=True)
+    (outside / "run").mkdir()
+    shutil.copyfile(run_dir / "reel.mp4", outside / "run" / "reel.mp4")
+
+    with pytest.raises(ToolFailed):
+        asyncio.run(
+            invoke_tool(
+                MEDIA_PROFILE,
+                "probe_media",
+                {"directory": str(linked / "run"), "file": "reel.mp4"},
+            )
+        )
