@@ -91,7 +91,7 @@ def _dump(profile: AgentProfile) -> str:
     )
 
 
-def _write(path: Path, text: str, *, exclusive: bool) -> None:
+def write_config_file(path: Path, text: str, *, exclusive: bool) -> None:
     # mkstemp creates a new file exclusively, so it never follows a symlink
     # left in the folder. An exclusive write links the finished file into
     # place, which fails when the target already exists.
@@ -131,7 +131,7 @@ def create_agent(profile: AgentProfile) -> AgentProfile:
     _validate(created)
     with _lock:
         try:
-            _write(path, _dump(created), exclusive=True)
+            write_config_file(path, _dump(created), exclusive=True)
         except FileExistsError as exc:
             raise AgentExists(profile.id) from exc
         catalog.clear_catalog()
@@ -152,13 +152,13 @@ def update_agent(agent_id: str, profile: AgentProfile) -> AgentProfile:
         path = _profile_path(agent_id)
         archive = _history_dir(agent_id) / f"v{current.version}.yaml"
         try:
-            _write(archive, path.read_text(encoding="utf-8"), exclusive=True)
+            write_config_file(archive, path.read_text(encoding="utf-8"), exclusive=True)
         except FileExistsError as exc:
             raise ProfileError(
                 f"Version {current.version} is already archived."
             ) from exc
         saved = profile.model_copy(update={"version": current.version + 1})
-        _write(path, _dump(saved), exclusive=False)
+        write_config_file(path, _dump(saved), exclusive=False)
         catalog.clear_catalog()
     return saved
 

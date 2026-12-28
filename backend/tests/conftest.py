@@ -3,7 +3,7 @@ import shutil
 import pytest
 from sqlalchemy import select
 
-from app import catalog, clients, main, storage, tools
+from app import catalog, clients, main, storage, teams, tools
 from app.database import dispose_engines
 from app.models import workflow_events, workflow_runs
 
@@ -34,6 +34,14 @@ def profiles_dir(tmp_path_factory, monkeypatch):
     for profile in REPO_PROFILES.glob("*.yaml"):
         shutil.copyfile(profile, path / profile.name)
     monkeypatch.setattr(catalog, "PROFILES_DIR", path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def teams_dir(tmp_path_factory, monkeypatch):
+    """An empty teams folder, so tests never write to config/teams."""
+    path = tmp_path_factory.mktemp("teams") / "teams"
+    monkeypatch.setattr(teams, "TEAMS_DIR", path)
     return path
 
 

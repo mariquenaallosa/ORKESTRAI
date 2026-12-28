@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy import Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import agent_admin, clients, storage, tools
+from app import agent_admin, clients, storage, teams, tools
 from app.agents import registered_agents
 from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -185,6 +185,48 @@ def duplicate_agent_profile(
 @app.get("/agent-profiles/{agent_id}/versions", responses=AGENT_NOT_FOUND)
 def list_agent_versions(agent_id: str) -> list[AgentProfile]:
     return agent_errors(lambda: agent_admin.list_versions(agent_id))
+
+
+# --- teams -------------------------------------------------------------------
+
+TEAM_NOT_FOUND = {404: {"description": "Team not found"}}
+
+
+def team_errors(action):
+    """Run a team action, turning its errors into HTTP responses."""
+    try:
+        return action()
+    except teams.TeamNotFound as exc:
+        raise HTTPException(status_code=404, detail="Team not found.") from exc
+    except teams.TeamExists as exc:
+        raise HTTPException(status_code=409, detail="Team already exists.") from exc
+    except teams.TeamInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except teams.TeamFileError as exc:
+        logger.exception("Team files could not be used")
+        raise HTTPException(
+            status_code=500, detail="The team files could not be used."
+        ) from exc
+
+
+@app.get("/teams")
+def list_teams() -> teams.TeamList:
+    return teams.list_teams()
+
+
+@app.get("/teams/{team_id}", responses=TEAM_NOT_FOUND)
+def get_team(team_id: str) -> teams.Team:
+    return team_errors(lambda: teams.get_team(team_id))
+
+
+@app.post("/teams", status_code=201)
+def create_team(request: teams.Team) -> teams.Team:
+    return team_errors(lambda: teams.create_team(request))
+
+
+@app.put("/teams/{team_id}", responses=TEAM_NOT_FOUND)
+def update_team(team_id: str, request: teams.Team) -> teams.Team:
+    return team_errors(lambda: teams.update_team(team_id, request))
 
 
 # --- clients -----------------------------------------------------------------
