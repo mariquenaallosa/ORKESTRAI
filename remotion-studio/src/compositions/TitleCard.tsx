@@ -7,17 +7,19 @@ import {
   useVideoConfig,
 } from 'remotion'
 
-import type { BrandColors } from '../../render/protocol.ts'
+import type { BrandColors, Overlay as OverlayProps } from '../../render/protocol.ts'
+import { Overlay } from '../components/Overlay.tsx'
 import { FONT, useShortSideScale, type WithVideo } from '../lib/video.ts'
 
-export type TitleCardProps = WithVideo & {
-  title: string
-  text: string
-  colors: BrandColors
-}
+export type TitleCardProps = WithVideo &
+  Partial<OverlayProps> & {
+    title: string
+    text: string
+    colors: BrandColors
+  }
 
 /** A centered title and text over the brand's colors. */
-export function TitleCard({ title, text, colors }: TitleCardProps) {
+export function TitleCard({ title, text, colors, logo = null, captions = [] }: TitleCardProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
   const scale = useShortSideScale()
@@ -81,6 +83,7 @@ export function TitleCard({ title, text, colors }: TitleCardProps) {
       >
         {text}
       </p>
+      <Overlay logo={logo} captions={captions} colors={colors} />
     </AbsoluteFill>
   )
 }

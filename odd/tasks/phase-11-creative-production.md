@@ -21,8 +21,8 @@ No new dependencies. Out of scope: Faster-Whisper, video import/cutting, transit
 
 ## Tasks
 
-- [x] T1 S1,S5 — templates and formats in adapter and backend brief (inline) — RED observed in remotion-studio (missing videoConfig export); backend tests written alongside
-- [ ] T2 S2,S3 — logo, lower third, subtitles (inline)
+- [x] T1 S1,S5 — templates and formats in adapter and backend brief (inline) — 836d25f — RED observed in remotion-studio (missing videoConfig export); backend tests written alongside
+- [x] T2 S2,S3 — logo, lower third, subtitles (inline) — RED observed (adapter: 2 failing; backend: missing app.captions)
 - [ ] T3 S4 — audio and normalization (inline)
 - [ ] T4 S6 — multiple formats per run and campaigns (inline)
 - [ ] T5 S7,S8 — preview and frontend (inline)
@@ -33,3 +33,4 @@ Route evidence: units depend on each other (backend on adapter protocol, fronten
 ## Log
 
 - L1 (2026-12-28) User approved the proposal "¿Aprobás la Fase 11 así, dejando Faster-Whisper para más adelante?" with: "si"
+- L2 T1 assessed: risk medium, review_due false (under_budget), pending boundary 5bc8348. Lower third rendered as its own template; the logo is an overlay on every template, with captions placed between record and title in BrandReel so they never cover the slogan. Real renders of all three templates in 9x16, 4x5, 1x1 and 16x9 checked with FFprobe and frame captures (scratchpad only).

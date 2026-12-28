@@ -33,6 +33,7 @@ const valid = {
 test('parseRequest accepts a valid request and trims the text', () => {
   assert.deepEqual(parseRequest(JSON.stringify(valid)), {
     ...valid,
+    publicDir: null,
     format: '9x16',
     fps: 30,
     durationSeconds: 15,
@@ -41,6 +42,8 @@ test('parseRequest accepts a valid request and trims the text', () => {
       subtitle: 'Vinyl culture',
       slogan: 'Lo viejo sí funciona.',
       colors,
+      logo: null,
+      captions: [],
     },
   })
 })
@@ -77,6 +80,8 @@ test('parseRequest accepts the TitleCard and LowerThird templates', () => {
     title: 'Aldisco',
     text: 'Discos usados',
     colors,
+    logo: null,
+    captions: [],
   })
   const lowerThird = {
     composition: 'LowerThird',
@@ -87,7 +92,66 @@ test('parseRequest accepts the TitleCard and LowerThird templates', () => {
     name: 'Ana',
     role: '',
     colors,
+    logo: null,
+    captions: [],
   })
+})
+
+test('parseRequest accepts a logo from the public folder and captions', () => {
+  const request = parseRequest(
+    JSON.stringify({
+      ...valid,
+      publicDir: '/tmp/public',
+      props: {
+        ...valid.props,
+        logo: 'Logo_main.v2.png',
+        captions: [
+          { start: 0, end: 1.5, text: ' Hola ' },
+          { start: 2, end: 4, text: 'Dos\nlíneas' },
+        ],
+      },
+    }),
+  )
+  assert.equal(request.publicDir, '/tmp/public')
+  assert.equal(request.props.logo, 'Logo_main.v2.png')
+  assert.deepEqual(request.props.captions, [
+    { start: 0, end: 1.5, text: 'Hola' },
+    { start: 2, end: 4, text: 'Dos\nlíneas' },
+  ])
+  const plain = parseRequest(JSON.stringify(valid))
+  assert.equal(plain.publicDir, null)
+  assert.equal(plain.props.logo, null)
+  assert.deepEqual(plain.props.captions, [])
+})
+
+test('parseRequest rejects invalid logos and captions', () => {
+  const withProps = (props: object, extra: object = { publicDir: '/tmp/public' }) =>
+    JSON.stringify({ ...valid, ...extra, props: { ...valid.props, ...props } })
+  const caption = { start: 0, end: 1, text: 'Hi' }
+  const cases: [string, RegExp][] = [
+    [withProps({ logo: 'logo.png' }, {}), /logo needs publicDir/],
+    [withProps({}, { publicDir: 'relative' }), /publicDir must be an absolute path/],
+    [withProps({ logo: '../logo.png' }), /logo must be a file name/],
+    [withProps({ logo: 'logo.gif' }), /logo must be a file name/],
+    [withProps({ captions: 'x' }), /captions must be a list/],
+    [withProps({ captions: [{ ...caption, extra: 1 }] }), /Unknown caption fields: extra/],
+    [withProps({ captions: [{ ...caption, end: 0 }] }), /captions\[0\] must end after it starts/],
+    [withProps({ captions: [{ ...caption, start: -1 }] }), /captions\[0\].start must be/],
+    [withProps({ captions: [{ ...caption, end: 16 }] }), /captions\[0\] must end by 15 s/],
+    [withProps({ captions: [{ ...caption, text: ' ' }] }), /captions\[0\].text must have/],
+    [
+      withProps({ captions: [caption, { start: 0.5, end: 2, text: 'B' }] }),
+      /captions\[1\] must start after captions\[0\] ends/,
+    ],
+    [withProps({ captions: Array(201).fill(caption) }), /at most 200 captions/],
+  ]
+  for (const [raw, message] of cases) {
+    assert.throws(() => parseRequest(raw), (error: unknown) => {
+      assert.ok(error instanceof InvalidRequest)
+      assert.match(error.message, message)
+      return true
+    })
+  }
 })
 
 test('parseRequest rejects invalid requests', () => {

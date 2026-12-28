@@ -23,7 +23,16 @@ from pydantic import BaseModel
 from sqlalchemy import Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import agent_admin, clients, storage, teams, templates, tools, workflow_defs
+from app import (
+    agent_admin,
+    captions,
+    clients,
+    storage,
+    teams,
+    templates,
+    tools,
+    workflow_defs,
+)
 from app.agents import registered_agents
 from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -32,7 +41,7 @@ from app.events import EventBus
 from app.generic_workflow import GraphRun, run_graph
 from app.ollama import OllamaError
 from app.profiles import AgentProfile, ProfileError
-from app.reel import CREATE_REEL, MEDIA_FILES, run_create_reel
+from app.reel import CREATE_REEL, MEDIA_FILES, brief_assets, run_create_reel
 from app.render import ReelBrief
 from app.skills import SKILL_NAME_PATTERN, Skill, SkillIssue
 from app.tools import TOOLS
@@ -642,6 +651,30 @@ async def get_creative_templates() -> templates.TemplateCatalog:
     return templates.catalog()
 
 
+@app.post(
+    "/creative/captions/parse",
+    responses={422: {"description": "Invalid subtitle file"}},
+)
+async def parse_caption_file(file: UploadFile) -> captions.CaptionList:
+    if not (file.filename or "").lower().endswith(".srt"):
+        raise HTTPException(status_code=422, detail="Upload a .srt subtitle file.")
+    content = await file.read(captions.MAX_SRT_BYTES + 1)
+    if len(content) > captions.MAX_SRT_BYTES:
+        raise HTTPException(
+            status_code=422, detail="The subtitle file is larger than 100 KB."
+        )
+    try:
+        return captions.CaptionList(
+            captions=captions.parse_srt(content.decode("utf-8"))
+        )
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=422, detail="The subtitle file must be UTF-8 text."
+        ) from exc
+    except captions.CaptionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 REELS = f"/workflows/{CREATE_REEL.id}/runs"
 
 
@@ -697,6 +730,10 @@ async def start_reel_run(
     request: ReelBrief, background_tasks: BackgroundTasks
 ) -> AcceptedWorkflowRun:
     client = client_or_404(request.client_id)
+    try:
+        brief_assets(request)
+    except clients.AssetRejected as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if len(_active_renders) >= MAX_CONCURRENT_RENDERS:
         raise HTTPException(status_code=409, detail="A render is already running.")
     run_id = uuid4()

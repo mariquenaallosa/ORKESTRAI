@@ -707,6 +707,106 @@ def test_verification_checks_the_requested_frame_rate_and_length(
     assert wrong["steps"][1]["status"] == "failed"
 
 
+def add_asset(clients_dir, client_id, kind, name, content=b"image"):
+    folder = clients_dir / client_id / "assets" / kind
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(content)
+    return folder / name
+
+
+def test_logo_and_captions_reach_the_adapter_through_a_temporary_folder(
+    fake_renderer, clients_dir, tmp_path, monkeypatch
+):
+    logo = add_asset(clients_dir, "aldisco", "logos", "Logo.png", b"original logo")
+    log = tmp_path / "request.json"
+    monkeypatch.setenv("FAKE_REQUEST_LOG", str(log))
+    captions = [{"start": 0, "end": 2, "text": "Hola"}]
+
+    async def go():
+        async with client() as http:
+            accepted = await http.post(
+                f"{REELS}/background",
+                json={
+                    "client_id": "aldisco",
+                    "title": "A",
+                    "logo": "Logo.png",
+                    "captions": captions,
+                },
+            )
+            run_id = accepted.json()["run_id"]
+            return run_id, (await http.get(f"{REELS}/{run_id}")).json()
+
+    run_id, run = asyncio.run(go())
+    assert run["status"] == "completed"
+    request = json.loads(log.read_text())
+    assert request["props"]["logo"] == "Logo.png"
+    assert request["props"]["captions"] == [{"start": 0.0, "end": 2.0, "text": "Hola"}]
+    public = Path(request["publicDir"])
+    assert public.is_absolute()
+    # The copy is removed after the render and the original is untouched.
+    assert not public.exists()
+    assert logo.read_bytes() == b"original logo"
+    assert json.loads(saved_run(UUID(run_id)).brief)["logo"] == "Logo.png"
+
+
+def test_a_render_without_logo_sends_no_public_folder(
+    fake_renderer, tmp_path, monkeypatch
+):
+    log = tmp_path / "request.json"
+    monkeypatch.setenv("FAKE_REQUEST_LOG", str(log))
+
+    async def go():
+        async with client() as http:
+            await start_reel(http)
+
+    asyncio.run(go())
+    request = json.loads(log.read_text())
+    assert "publicDir" not in request
+    assert "logo" not in request["props"]
+    assert "captions" not in request["props"]
+
+
+def test_logo_and_captions_are_validated(fake_renderer, clients_dir):
+    other = clients_dir / "other"
+    other.mkdir()
+    add_asset(clients_dir, "other", "logos", "theirs.png")
+    add_asset(clients_dir, "aldisco", "logos", "real.png")
+    (clients_dir / "aldisco" / "assets" / "logos" / "link.png").symlink_to(
+        clients_dir / "other" / "assets" / "logos" / "theirs.png"
+    )
+
+    async def go():
+        async with client() as http:
+            post = lambda body: http.post(
+                f"{REELS}/background",
+                json={"client_id": "aldisco", "title": "A", **body},
+            )
+            caption = {"start": 0, "end": 1, "text": "Hi"}
+            return [
+                await post({"logo": "theirs.png"}),
+                await post({"logo": "../other/assets/logos/theirs.png"}),
+                await post({"logo": "link.png"}),
+                await post({"logo": "real.gif"}),
+                await post({"captions": [{**caption, "end": 16}]}),
+                await post(
+                    {"captions": [caption, {**caption, "start": 0.5, "end": 2}]}
+                ),
+                await post({"captions": [{**caption, "end": 0}]}),
+                await post({"captions": [{**caption, "text": " "}]}),
+            ]
+
+    responses = asyncio.run(go())
+    assert [r.status_code for r in responses] == [422] * 8
+    assert responses[0].json() == {
+        "detail": "Logo not found for this client: theirs.png."
+    }
+    assert responses[2].json() == {
+        "detail": "Logo not found for this client: link.png."
+    }
+    assert "Caption 1 must end by 15 s." in responses[4].text
+    assert "Caption 2 starts before caption 1 ends." in responses[5].text
+
+
 def test_workflows_do_not_share_runs(fake_renderer, monkeypatch):
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
 

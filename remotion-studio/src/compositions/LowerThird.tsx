@@ -7,17 +7,19 @@ import {
   useVideoConfig,
 } from 'remotion'
 
-import type { BrandColors } from '../../render/protocol.ts'
+import type { BrandColors, Overlay as OverlayProps } from '../../render/protocol.ts'
+import { Overlay } from '../components/Overlay.tsx'
 import { FONT, useShortSideScale, type WithVideo } from '../lib/video.ts'
 
-export type LowerThirdProps = WithVideo & {
-  name: string
-  role: string
-  colors: BrandColors
-}
+export type LowerThirdProps = WithVideo &
+  Partial<OverlayProps> & {
+    name: string
+    role: string
+    colors: BrandColors
+  }
 
 /** A name and role that slide in near the bottom over the brand background. */
-export function LowerThird({ name, role, colors }: LowerThirdProps) {
+export function LowerThird({ name, role, colors, logo = null, captions = [] }: LowerThirdProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
   const scale = useShortSideScale()
@@ -93,6 +95,7 @@ export function LowerThird({ name, role, colors }: LowerThirdProps) {
           ) : null}
         </div>
       </div>
+      <Overlay logo={logo} captions={captions} colors={colors} logoPosition="top-right" />
     </AbsoluteFill>
   )
 }

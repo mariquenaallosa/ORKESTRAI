@@ -27,6 +27,10 @@ export const SLOGAN_MAX_LENGTH = 60
 export const TEXT_MAX_LENGTH = 200
 export const NAME_MAX_LENGTH = 60
 export const ROLE_MAX_LENGTH = 80
+export const CAPTION_MAX_LENGTH = 120
+export const MAX_CAPTIONS = 200
+// Same rule as the backend's asset names, limited to image types.
+const LOGO_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\.(png|svg|jpe?g|webp)$/i
 
 export const COLOR_NAMES = ['background', 'surface', 'primary', 'accent', 'text', 'muted'] as const
 export type BrandColors = Record<(typeof COLOR_NAMES)[number], string>
@@ -41,10 +45,21 @@ export type BrandReelText = { title: string; subtitle: string; slogan: string }
 export type TitleCardText = { title: string; text: string }
 export type LowerThirdText = { name: string; role: string }
 
-type TemplateProps<Text> = Text & { colors: BrandColors }
+export type Caption = { start: number; end: number; text: string }
+
+/** Shown over every template. */
+export type Overlay = {
+  /** A file in publicDir, or null for no logo. */
+  logo: string | null
+  captions: Caption[]
+}
+
+type TemplateProps<Text> = Text & Overlay & { colors: BrandColors }
 
 export type RenderRequest = {
   output: string
+  /** A folder with the files the props name, copied into the bundle. */
+  publicDir: string | null
   format: FormatId
   fps: number
   durationSeconds: number
@@ -175,6 +190,63 @@ function parseDuration(value: unknown): number {
   return value as number
 }
 
+function parseLogo(value: unknown, publicDir: string | null): string | null {
+  if (value === undefined || value === null) {
+    return null
+  }
+  if (typeof value !== 'string' || value.length > 100 || !LOGO_NAME.test(value)) {
+    throw new InvalidRequest('logo must be a file name of a PNG, SVG, JPEG or WebP image.')
+  }
+  if (publicDir === null) {
+    throw new InvalidRequest('logo needs publicDir.')
+  }
+  return value
+}
+
+function parseCaptions(value: unknown, durationSeconds: number): Caption[] {
+  if (value === undefined) {
+    return []
+  }
+  if (!Array.isArray(value)) {
+    throw new InvalidRequest('captions must be a list.')
+  }
+  if (value.length > MAX_CAPTIONS) {
+    throw new InvalidRequest(`Use at most ${MAX_CAPTIONS} captions.`)
+  }
+  return value.map((item: unknown, index): Caption => {
+    const label = `captions[${index}]`
+    if (!isRecord(item)) {
+      throw new InvalidRequest(`${label} must be an object.`)
+    }
+    rejectUnknown(item, ['start', 'end', 'text'], 'caption fields')
+    const { start, end } = item
+    if (typeof start !== 'number' || !Number.isFinite(start) || start < 0) {
+      throw new InvalidRequest(`${label}.start must be a number of seconds from 0.`)
+    }
+    if (typeof end !== 'number' || !Number.isFinite(end) || end <= start) {
+      throw new InvalidRequest(`${label} must end after it starts.`)
+    }
+    if (end > durationSeconds) {
+      throw new InvalidRequest(`${label} must end by ${durationSeconds} s.`)
+    }
+    const previous = value[index - 1] as Caption | undefined
+    if (previous !== undefined && start < previous.end) {
+      throw new InvalidRequest(`${label} must start after captions[${index - 1}] ends.`)
+    }
+    return { start, end, text: boundedText(item.text, `${label}.text`, 1, CAPTION_MAX_LENGTH) }
+  })
+}
+
+function parsePublicDir(value: unknown): string | null {
+  if (value === undefined || value === null) {
+    return null
+  }
+  if (typeof value !== 'string' || !isAbsolute(value)) {
+    throw new InvalidRequest('publicDir must be an absolute path.')
+  }
+  return value
+}
+
 /** Validate the request JSON. Unknown keys are rejected so typos fail loudly. */
 export function parseRequest(raw: string): RenderRequest {
   let data: unknown
@@ -188,7 +260,7 @@ export function parseRequest(raw: string): RenderRequest {
   }
   rejectUnknown(
     data,
-    ['composition', 'output', 'format', 'fps', 'durationSeconds', 'props'],
+    ['composition', 'output', 'publicDir', 'format', 'fps', 'durationSeconds', 'props'],
     'fields',
   )
   const { composition, output, props } = data
@@ -202,18 +274,25 @@ export function parseRequest(raw: string): RenderRequest {
   const format = parseFormat(data.format)
   const fps = parseFps(data.fps)
   const durationSeconds = parseDuration(data.durationSeconds)
+  const publicDir = parsePublicDir(data.publicDir)
   if (!isRecord(props)) {
     throw new InvalidRequest('props must be an object.')
   }
-  rejectUnknown(props, [...TEMPLATE_FIELDS[template], 'colors'], 'props')
+  rejectUnknown(props, [...TEMPLATE_FIELDS[template], 'colors', 'logo', 'captions'], 'props')
   const text = TEMPLATE_TEXT[template](props)
   return {
     composition: template,
     output,
+    publicDir,
     format,
     fps,
     durationSeconds,
-    props: { ...text, colors: parseColors(props.colors) },
+    props: {
+      ...text,
+      colors: parseColors(props.colors),
+      logo: parseLogo(props.logo, publicDir),
+      captions: parseCaptions(props.captions, durationSeconds),
+    },
   } as RenderRequest
 }
 

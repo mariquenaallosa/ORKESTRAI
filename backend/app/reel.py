@@ -1,7 +1,7 @@
 """The create-reel workflow: render a client's brand reel, then verify it."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.catalog import Catalog, get_catalog
-from app.clients import Client
+from app.clients import AssetRejected, Client, asset_path
 from app.orchestrator.executor import execute_plan
 from app.orchestrator.plan import TaskContext, TaskError, TaskSpec, WorkflowDefinition
 from app.orchestrator.planner import build_plan
@@ -66,6 +66,7 @@ class Renderer(Protocol):
         *,
         on_progress: Callable[[RenderProgress], None],
         cancellation: asyncio.Event | None = None,
+        public_files: Sequence[Path] = (),
     ) -> Awaitable[None]: ...
 
 
@@ -92,6 +93,16 @@ def matches_expected_format(
         abs(info.duration_seconds - brief.duration_seconds)
         <= DURATION_TOLERANCE_SECONDS
     )
+
+
+def brief_assets(brief: ReelBrief) -> list[Path]:
+    """The client files the brief uses. Raises AssetRejected for a missing one."""
+    if brief.logo is None:
+        return []
+    try:
+        return [asset_path(brief.client_id, "logos", brief.logo)]
+    except AssetRejected as exc:
+        raise AssetRejected(f"Logo not found for this client: {brief.logo}.") from exc
 
 
 def client_brand(client: Client) -> ReelBrand:
@@ -152,6 +163,12 @@ async def run_create_reel(
             raise TaskError from denial
         output_dir.mkdir(parents=True, exist_ok=True)
         try:
+            public_files = brief_assets(brief)
+        except AssetRejected as error:
+            # The asset was checked at start, so it changed during the run.
+            record_failure("render", REMOTION_RENDER.id)
+            raise TaskError from error
+        try:
             await render(
                 brief,
                 client_brand(client),
@@ -160,6 +177,7 @@ async def run_create_reel(
                     "render", "progress", progress=update.progress
                 ),
                 cancellation=cancellation,
+                public_files=public_files,
             )
         except RenderCancelled:
             # The executor reports the step as cancelled.

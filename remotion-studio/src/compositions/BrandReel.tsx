@@ -7,23 +7,28 @@ import {
   useVideoConfig,
 } from 'remotion'
 
-import type { BrandColors } from '../../render/protocol.ts'
+import type { BrandColors, Overlay as OverlayProps } from '../../render/protocol.ts'
+import { Overlay } from '../components/Overlay.tsx'
 import { Vinyl } from '../components/Vinyl.tsx'
 import { FONT, useDesignScale, type WithVideo } from '../lib/video.ts'
 
-export const REEL_WIDTH = 1080
-export const REEL_HEIGHT = 1920
-export const REEL_FPS = 30
-export const REEL_DURATION_IN_FRAMES = 15 * REEL_FPS
 /** The brand comes from the client's profile; nothing here is client specific. */
-export type BrandReelProps = WithVideo & {
-  title: string
-  subtitle: string
-  slogan: string
-  colors: BrandColors
-}
+export type BrandReelProps = WithVideo &
+  Partial<OverlayProps> & {
+    title: string
+    subtitle: string
+    slogan: string
+    colors: BrandColors
+  }
 
-export function BrandReel({ title, subtitle, slogan, colors }: BrandReelProps) {
+export function BrandReel({
+  title,
+  subtitle,
+  slogan,
+  colors,
+  logo = null,
+  captions = [],
+}: BrandReelProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
   const scale = useDesignScale()
@@ -113,6 +118,13 @@ export function BrandReel({ title, subtitle, slogan, colors }: BrandReelProps) {
           {slogan}
         </p>
       </AbsoluteFill>
+      {/* Captions go between the record and the title, clear of the slogan. */}
+      <Overlay
+        logo={logo}
+        captions={captions}
+        colors={colors}
+        captionsTop={(260 + 720 + 30) * scale}
+      />
     </AbsoluteFill>
   )
 }

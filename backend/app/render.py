@@ -11,7 +11,8 @@ import json
 import os
 import shutil
 import signal
-from collections.abc import Callable
+import tempfile
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -24,6 +25,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.captions import MAX_CAPTIONS, Caption, caption_order_error
 from app.clients import BrandColors, ClientId, Slogan
 from app.templates import (
     DEFAULT_DURATION_SECONDS,
@@ -61,6 +63,16 @@ def _text(max_length: int, min_length: int = 0):
     ]
 
 
+# A file name from the client's logos, never a path.
+LogoName = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\.(?i:png|svg|jpe?g|webp)$",
+        max_length=100,
+    ),
+]
+
+
 class ReelBrief(BaseModel):
     """What to produce. Only `client_id` and `title` are required."""
 
@@ -78,11 +90,15 @@ class ReelBrief(BaseModel):
     duration_seconds: Annotated[
         int, Field(ge=MIN_DURATION_SECONDS, le=MAX_DURATION_SECONDS)
     ] = DEFAULT_DURATION_SECONDS
+    logo: LogoName | None = None
+    captions: Annotated[list[Caption], Field(max_length=MAX_CAPTIONS)] = []
 
     @model_validator(mode="after")
     def _template_fields(self) -> "ReelBrief":
         if self.template == "LowerThird" and not self.name:
             raise ValueError("A lower third needs a name.")
+        if error := caption_order_error(self.captions, self.duration_seconds):
+            raise ValueError(error)
         return self
 
     def stored(self) -> str:
@@ -101,23 +117,34 @@ def template_props(brief: ReelBrief, brand: ReelBrand) -> dict:
     """The props the brief's composition takes, with the client's brand."""
     colors = brand.colors.model_dump()
     if brief.template == "TitleCard":
-        return {"title": brief.title, "text": brief.text, "colors": colors}
-    if brief.template == "LowerThird":
-        return {"name": brief.name, "role": brief.role, "colors": colors}
-    return {
-        "title": brief.title,
-        "subtitle": brief.subtitle,
-        "slogan": brand.slogan,
-        "colors": colors,
-    }
+        props = {"title": brief.title, "text": brief.text, "colors": colors}
+    elif brief.template == "LowerThird":
+        props = {"name": brief.name, "role": brief.role, "colors": colors}
+    else:
+        props = {
+            "title": brief.title,
+            "subtitle": brief.subtitle,
+            "slogan": brand.slogan,
+            "colors": colors,
+        }
+    if brief.logo:
+        props["logo"] = brief.logo
+    if brief.captions:
+        props["captions"] = [caption.model_dump() for caption in brief.captions]
+    return props
 
 
 def render_request(
-    brief: ReelBrief, brand: ReelBrand, output: Path, format_id: FormatId
+    brief: ReelBrief,
+    brand: ReelBrand,
+    output: Path,
+    format_id: FormatId,
+    public_dir: Path | None = None,
 ) -> dict:
     return {
         "composition": brief.template,
         "output": str(output),
+        **({"publicDir": str(public_dir)} if public_dir else {}),
         "format": format_id,
         "fps": brief.fps,
         "durationSeconds": brief.duration_seconds,
@@ -189,17 +216,48 @@ async def render_reel(
     cancellation: asyncio.Event | None = None,
     timeout: float | None = None,
     format_id: FormatId = DEFAULT_FORMAT,
+    public_files: Sequence[Path] = (),
 ) -> None:
     """Render the reel to `output`, reporting the adapter's real progress.
 
-    Raises RenderCancelled when `cancellation` is set and RenderError when the
-    render fails, times out, or cannot start. The process never outlives the
-    call.
+    `public_files`, such as the logo, are copied to a temporary folder the
+    composition reads; the originals are only read. Raises RenderCancelled
+    when `cancellation` is set and RenderError when the render fails, times
+    out, or cannot start. The process never outlives the call.
     """
     if output.exists():
         # Never overwrite an existing file, such as a previous render.
         raise RenderError("failed", "The output file already exists.")
-    request = render_request(brief, brand, output, format_id)
+    if not public_files:
+        await _render(
+            render_request(brief, brand, output, format_id),
+            output,
+            on_progress=on_progress,
+            cancellation=cancellation,
+            timeout=timeout,
+        )
+        return
+    with tempfile.TemporaryDirectory(prefix="orkestrai-public-") as folder:
+        public_dir = Path(folder)
+        for source in public_files:
+            shutil.copyfile(source, public_dir / source.name)
+        await _render(
+            render_request(brief, brand, output, format_id, public_dir),
+            output,
+            on_progress=on_progress,
+            cancellation=cancellation,
+            timeout=timeout,
+        )
+
+
+async def _render(
+    request: dict,
+    output: Path,
+    *,
+    on_progress: Callable[[RenderProgress], None],
+    cancellation: asyncio.Event | None,
+    timeout: float | None,
+) -> None:
     try:
         process = await asyncio.create_subprocess_exec(
             *render_command(),

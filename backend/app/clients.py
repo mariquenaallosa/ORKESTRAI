@@ -309,6 +309,15 @@ def check_asset_name(kind: str, name: str) -> None:
         raise AssetRejected(f"This file type is not allowed for {kind}.")
 
 
+def asset_path(client_id: str, kind: str, name: str) -> Path:
+    """Return one of the client's own asset files, refusing symbolic links."""
+    check_asset_name(kind, name)
+    path = _asset_dir(client_id, kind, create=False) / name
+    if path.is_symlink() or not path.is_file():
+        raise AssetRejected(f"Not found for this client: {name}.")
+    return path
+
+
 def save_asset(client_id: str, kind: str, name: str, source: BinaryIO) -> Asset:
     """Copy an uploaded file into the client's assets, never overwriting one."""
     check_asset_name(kind, name)

@@ -78,7 +78,7 @@ async function main(): Promise<number> {
     }
 
     emit({ type: 'stage', stage: 'bundling' })
-    const serveUrl = await bundle({ entryPoint: ENTRY_POINT })
+    const serveUrl = await bundle({ entryPoint: ENTRY_POINT, publicDir: request.publicDir })
     if (cancelled) {
       emit({ type: 'cancelled' })
       return EXIT_CANCELLED
