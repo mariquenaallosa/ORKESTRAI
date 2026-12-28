@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Bot,
   Building2,
   Clapperboard,
   LayoutDashboard,
@@ -14,6 +15,7 @@ const NAVIGATION: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/control', label: 'Control Center', icon: Workflow },
   { to: '/clients', label: 'Clients', icon: Building2 },
+  { to: '/agents', label: 'Agents', icon: Bot },
   { to: '/creative', label: 'Creative', icon: Clapperboard },
   { to: '/skills', label: 'Skills', icon: BookOpen },
 ]

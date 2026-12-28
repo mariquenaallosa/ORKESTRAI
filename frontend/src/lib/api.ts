@@ -114,14 +114,42 @@ export type SkillCatalog = {
   issues: { id: string; error: string }[]
 }
 
+export const PROVIDERS = ['simulated', 'ollama'] as const
+export type Provider = (typeof PROVIDERS)[number]
+
+export type AgentLimits = { max_retries: number; timeout_seconds: number }
+
 export type AgentProfile = {
   id: string
   name: string
   role: string
+  description: string
+  instructions: string
+  provider: Provider
+  /** Null uses the provider's default model. */
+  model: string | null
   skills: string[]
   tools: string[]
   permissions: Record<string, boolean>
+  limits: AgentLimits
+  status: 'active' | 'disabled'
+  /** The saved version; an edit sends the version it started from. */
+  version: number
 }
+
+export type ToolSummary = {
+  id: string
+  name: string
+  description: string
+  permissions: string[]
+}
+
+/** Agents each workflow runs, by workflow id. */
+export type WorkflowAgents = Record<string, string[]>
+
+export type Team = { id: string; name: string; description: string; members: string[] }
+
+export type TeamList = { teams: Team[]; issues: { file: string; error: string }[] }
 
 export class ApiError extends Error {
   readonly status: number
@@ -177,6 +205,61 @@ export function getSkill(skillId: string): Promise<Skill> {
 
 export function listAgentProfiles(): Promise<AgentProfile[]> {
   return request('/agent-profiles')
+}
+
+function agentPath(agentId: string): string {
+  return `/agent-profiles/${encodeURIComponent(agentId)}`
+}
+
+function sendJson<T>(path: string, method: 'POST' | 'PUT', body: unknown): Promise<T> {
+  return request(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function getAgentProfile(agentId: string): Promise<AgentProfile> {
+  return request(agentPath(agentId))
+}
+
+export function createAgentProfile(profile: AgentProfile): Promise<AgentProfile> {
+  return sendJson('/agent-profiles', 'POST', profile)
+}
+
+export function updateAgentProfile(profile: AgentProfile): Promise<AgentProfile> {
+  return sendJson(agentPath(profile.id), 'PUT', profile)
+}
+
+export function duplicateAgentProfile(
+  agentId: string,
+  copy: { id: string; name?: string },
+): Promise<AgentProfile> {
+  return sendJson(`${agentPath(agentId)}/duplicate`, 'POST', copy)
+}
+
+export function listAgentVersions(agentId: string): Promise<AgentProfile[]> {
+  return request(`${agentPath(agentId)}/versions`)
+}
+
+export function listWorkflowAgents(): Promise<WorkflowAgents> {
+  return request('/workflow-agents')
+}
+
+export function listTools(): Promise<ToolSummary[]> {
+  return request('/tools')
+}
+
+export function listTeams(): Promise<TeamList> {
+  return request('/teams')
+}
+
+export function createTeam(team: Team): Promise<Team> {
+  return sendJson('/teams', 'POST', team)
+}
+
+export function updateTeam(team: Team): Promise<Team> {
+  return sendJson(`/teams/${encodeURIComponent(team.id)}`, 'PUT', team)
 }
 
 export function listClients(): Promise<ClientList> {
