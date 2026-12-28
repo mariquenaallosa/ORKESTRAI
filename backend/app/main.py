@@ -69,6 +69,9 @@ MAX_CONCURRENT_RENDERS = 1
 event_bus = EventBus()
 # Only the server event loop reads or updates pending cancellation flags.
 _background_runs: dict[UUID, asyncio.Event] = {}
+# The workflow each pending background run belongs to, so a run can only be
+# cancelled through its own workflow's URL.
+_run_workflows: dict[UUID, str] = {}
 # Create-reel runs that are rendering or waiting to render.
 _active_renders: set[UUID] = set()
 
@@ -478,6 +481,7 @@ async def run_in_background(run_id: UUID, execution: Awaitable[WorkflowRun]) -> 
             )
     finally:
         _background_runs.pop(run_id, None)
+        _run_workflows.pop(run_id, None)
 
 
 @app.post("/workflows/copy-review/runs/background", status_code=202)
@@ -486,6 +490,7 @@ async def start_copy_review_run(
 ) -> AcceptedWorkflowRun:
     run_id = uuid4()
     _background_runs[run_id] = asyncio.Event()
+    _run_workflows[run_id] = COPY_REVIEW.id
     background_tasks.add_task(execute_background_copy_review, request.brief, run_id)
     return AcceptedWorkflowRun(run_id=run_id)
 
@@ -544,8 +549,7 @@ async def cancel_copy_review_run(run_id: UUID) -> Response:
 
 def cancel_run(workflow_id: str, run_id: UUID) -> Response:
     cancellation = _background_runs.get(run_id)
-    is_reel = run_id in _active_renders
-    if cancellation is not None and is_reel == (workflow_id == CREATE_REEL.id):
+    if cancellation is not None and _run_workflows.get(run_id) == workflow_id:
         cancellation.set()
         return Response(status_code=202)
     run = finished_run(workflow_id, run_id)
@@ -692,6 +696,7 @@ async def start_reel_run(
     run_id = uuid4()
     _active_renders.add(run_id)
     _background_runs[run_id] = asyncio.Event()
+    _run_workflows[run_id] = CREATE_REEL.id
     background_tasks.add_task(execute_background_reel, request, client, run_id)
     return AcceptedWorkflowRun(run_id=run_id)
 
@@ -858,6 +863,7 @@ async def start_graph_run(
         workflow_version=graph.version,
     )
     _background_runs[run_id] = asyncio.Event()
+    _run_workflows[run_id] = workflow_id
     background_tasks.add_task(execute_background_graph, graph, request.brief, run_id)
     return AcceptedWorkflowRun(run_id=run_id)
 

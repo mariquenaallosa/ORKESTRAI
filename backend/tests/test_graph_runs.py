@@ -216,3 +216,42 @@ def test_a_node_cannot_be_named_workflow():
     )
 
     assert response.json()["errors"] == ["Node id 'workflow' is reserved."]
+
+
+def test_a_run_is_cancelled_only_through_its_own_workflow(monkeypatch):
+    call("POST", "/workflow-definitions", graph())
+    call("POST", "/workflow-definitions", graph(id="other"))
+    cancelled_through = {}
+
+    async def blocked_node(*_args, **_kwargs):
+        run_id = next(iter(main._background_runs))
+        for path in ("copy-review", "other", "create-reel"):
+            response = await client.post(f"/workflows/{path}/runs/{run_id}/cancel")
+            cancelled_through[path] = response.status_code
+        response = await client.post(f"/workflows/launch/runs/{run_id}/cancel")
+        cancelled_through["launch"] = response.status_code
+        return "Draft"
+
+    monkeypatch.setenv("ORKESTRAI_PROVIDER", "ollama")
+    monkeypatch.setattr("app.generic_workflow.call_ollama", blocked_node)
+
+    async def scenario():
+        global client
+        async with AsyncClient(
+            transport=ASGITransport(app=main.app), base_url="http://testserver"
+        ) as client:
+            accepted = await client.post(
+                "/workflows/launch/runs/background", json={"brief": "Brief."}
+            )
+            return accepted.json()["run_id"]
+
+    run_id = asyncio.run(scenario())
+
+    assert cancelled_through == {
+        "copy-review": 404,
+        "other": 404,
+        "create-reel": 404,
+        "launch": 202,
+    }
+    run = call("GET", f"/workflows/launch/runs/{run_id}").json()
+    assert run["status"] == "cancelled"

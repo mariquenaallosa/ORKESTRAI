@@ -235,3 +235,17 @@ def test_refuses_symlinked_workflow_files(workflows_dir, tmp_path):
     assert read.status_code == 500
     assert edited.status_code == 500
     assert yaml.safe_load(outside.read_text())["name"] == "Launch copy"
+
+
+@pytest.mark.parametrize("workflow_id", ["copy-review", "validate", "history"])
+def test_reserved_ids_are_refused_with_a_reason(workflows_dir, workflow_id):
+    created = call("POST", "/workflow-definitions", graph(id=workflow_id))
+    call("POST", "/workflow-definitions", graph())
+    copied = call("POST", "/workflow-definitions/launch/duplicate", {"id": workflow_id})
+
+    message = f"Invalid workflow: The workflow id '{workflow_id}' is reserved."
+    assert created.status_code == 422
+    assert created.json() == {"detail": message}
+    assert copied.status_code == 422
+    assert copied.json() == {"detail": message}
+    assert not (workflows_dir / f"{workflow_id}.yaml").exists()

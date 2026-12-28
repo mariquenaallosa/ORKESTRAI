@@ -184,6 +184,10 @@ def _folder(*, create: bool = False) -> Path:
 
 
 def _path(workflow_id: str, *, create_folder: bool = False) -> Path:
+    if workflow_id in RESERVED_IDS and create_folder:
+        raise WorkflowInvalid(
+            f"Invalid workflow: The workflow id '{workflow_id}' is reserved."
+        )
     if (
         not re.fullmatch(SKILL_NAME_PATTERN, workflow_id)
         or len(workflow_id) > 40

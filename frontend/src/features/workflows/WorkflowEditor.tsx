@@ -95,24 +95,28 @@ export function WorkflowEditor({ workflow, isNew, builtin, agents, onSaved }: Wo
     onSuccess: (accepted) => setRunId(accepted.run_id),
   })
 
-  function edit(next: WorkflowGraph) {
-    setGraph(next)
+  /**
+   * Apply one change to the latest graph. React Flow reports a multi-element
+   * deletion as several calls in one event, so each must build on the last.
+   */
+  function edit(change: (current: WorkflowGraph) => WorkflowGraph) {
+    setGraph(change)
     setErrors(null)
   }
 
   function submitConnection(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    edit(connect(graph, source, target))
+    edit((current) => connect(current, source, target))
   }
 
   const canvas: CanvasProps = {
     graph,
     agentNames,
     readOnly: builtin,
-    onConnect: (from, to) => edit(connect(graph, from, to)),
+    onConnect: (from, to) => edit((current) => connect(current, from, to)),
     onMove: (nodeId, position) => setGraph((current) => moveNode(current, nodeId, position)),
-    onRemoveNode: (nodeId) => edit(removeNode(graph, nodeId)),
-    onRemoveEdge: (from, to) => edit(removeEdge(graph, from, to)),
+    onRemoveNode: (nodeId) => edit((current) => removeNode(current, nodeId)),
+    onRemoveEdge: (from, to) => edit((current) => removeEdge(current, from, to)),
   }
   const canRun = !isNew && !dirty && (!builtin || workflow.id === 'copy-review')
 
@@ -132,7 +136,10 @@ export function WorkflowEditor({ workflow, isNew, builtin, agents, onSaved }: Wo
             id="workflow-id"
             value={graph.id}
             disabled={!isNew}
-            onChange={(event) => edit({ ...graph, id: event.target.value })}
+            onChange={(event) => {
+              const value = event.target.value
+              edit((current) => ({ ...current, id: value }))
+            }}
             placeholder="lowercase-with-dashes"
           />
         </div>
@@ -144,7 +151,10 @@ export function WorkflowEditor({ workflow, isNew, builtin, agents, onSaved }: Wo
             id="workflow-name"
             value={graph.name}
             disabled={builtin}
-            onChange={(event) => edit({ ...graph, name: event.target.value })}
+            onChange={(event) => {
+              const value = event.target.value
+              edit((current) => ({ ...current, name: value }))
+            }}
           />
         </div>
         <div className="flex flex-col gap-1 sm:col-span-2">
@@ -155,7 +165,10 @@ export function WorkflowEditor({ workflow, isNew, builtin, agents, onSaved }: Wo
             id="workflow-description"
             value={graph.description}
             disabled={builtin}
-            onChange={(event) => edit({ ...graph, description: event.target.value })}
+            onChange={(event) => {
+              const value = event.target.value
+              edit((current) => ({ ...current, description: value }))
+            }}
           />
         </div>
       </div>
@@ -187,7 +200,7 @@ export function WorkflowEditor({ workflow, isNew, builtin, agents, onSaved }: Wo
                 type="button"
                 variant="outline"
                 disabled={agent === ''}
-                onClick={() => edit(addNode(graph, agent))}
+                onClick={() => edit((current) => addNode(current, agent))}
               >
                 <Plus aria-hidden />
                 Add node
@@ -204,7 +217,7 @@ export function WorkflowEditor({ workflow, isNew, builtin, agents, onSaved }: Wo
                     size="sm"
                     variant="ghost"
                     aria-label={`Remove node ${node.id}`}
-                    onClick={() => edit(removeNode(graph, node.id))}
+                    onClick={() => edit((current) => removeNode(current, node.id))}
                   >
                     <Trash2 aria-hidden />
                   </Button>
@@ -269,7 +282,7 @@ export function WorkflowEditor({ workflow, isNew, builtin, agents, onSaved }: Wo
                     size="sm"
                     variant="ghost"
                     aria-label={`Remove edge ${edge.source} to ${edge.target}`}
-                    onClick={() => edit(removeEdge(graph, edge.source, edge.target))}
+                    onClick={() => edit((current) => removeEdge(current, edge.source, edge.target))}
                   >
                     <Trash2 aria-hidden />
                   </Button>
