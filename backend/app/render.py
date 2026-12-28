@@ -15,13 +15,30 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from app.clients import BrandColors, ClientId, Slogan
+from app.templates import (
+    DEFAULT_DURATION_SECONDS,
+    DEFAULT_FORMAT,
+    DEFAULT_FPS,
+    DEFAULT_TEMPLATE,
+    MAX_DURATION_SECONDS,
+    MIN_DURATION_SECONDS,
+    FormatId,
+    FrameRate,
+    TemplateId,
+)
 
 STUDIO_DIR = Path(__file__).resolve().parents[2] / "remotion-studio"
 RENDER_SCRIPT = STUDIO_DIR / "render" / "render.ts"
-COMPOSITION = "BrandReel"
 # Tests replace this with a stand-in that speaks the same protocol.
 RENDER_COMMAND: tuple[str, ...] | None = None
 RENDER_TIMEOUT_SECONDS = 600
@@ -35,16 +52,42 @@ EXIT_POLL_SECONDS = 0.1
 RenderErrorReason = Literal["failed", "timeout", "unavailable"]
 
 
+def _text(max_length: int, min_length: int = 0):
+    return Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=min_length, max_length=max_length
+        ),
+    ]
+
+
 class ReelBrief(BaseModel):
+    """What to produce. Only `client_id` and `title` are required."""
+
     model_config = ConfigDict(extra="forbid")
 
     client_id: ClientId
-    title: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)
-    ]
-    subtitle: Annotated[
-        str, StringConstraints(strip_whitespace=True, max_length=120)
-    ] = ""
+    # The production's title; BrandReel and TitleCard also show it.
+    title: _text(60, min_length=1)
+    subtitle: _text(120) = ""
+    template: TemplateId = DEFAULT_TEMPLATE
+    text: _text(200) = ""
+    name: _text(60) = ""
+    role: _text(80) = ""
+    fps: FrameRate = DEFAULT_FPS
+    duration_seconds: Annotated[
+        int, Field(ge=MIN_DURATION_SECONDS, le=MAX_DURATION_SECONDS)
+    ] = DEFAULT_DURATION_SECONDS
+
+    @model_validator(mode="after")
+    def _template_fields(self) -> "ReelBrief":
+        if self.template == "LowerThird" and not self.name:
+            raise ValueError("A lower third needs a name.")
+        return self
+
+    def stored(self) -> str:
+        """The brief as saved with the run, without fields left at their default."""
+        return self.model_dump_json(exclude_defaults=True)
 
 
 class ReelBrand(BaseModel):
@@ -52,6 +95,34 @@ class ReelBrand(BaseModel):
 
     slogan: Slogan
     colors: BrandColors
+
+
+def template_props(brief: ReelBrief, brand: ReelBrand) -> dict:
+    """The props the brief's composition takes, with the client's brand."""
+    colors = brand.colors.model_dump()
+    if brief.template == "TitleCard":
+        return {"title": brief.title, "text": brief.text, "colors": colors}
+    if brief.template == "LowerThird":
+        return {"name": brief.name, "role": brief.role, "colors": colors}
+    return {
+        "title": brief.title,
+        "subtitle": brief.subtitle,
+        "slogan": brand.slogan,
+        "colors": colors,
+    }
+
+
+def render_request(
+    brief: ReelBrief, brand: ReelBrand, output: Path, format_id: FormatId
+) -> dict:
+    return {
+        "composition": brief.template,
+        "output": str(output),
+        "format": format_id,
+        "fps": brief.fps,
+        "durationSeconds": brief.duration_seconds,
+        "props": template_props(brief, brand),
+    }
 
 
 class RenderProgress(BaseModel):
@@ -117,6 +188,7 @@ async def render_reel(
     on_progress: Callable[[RenderProgress], None],
     cancellation: asyncio.Event | None = None,
     timeout: float | None = None,
+    format_id: FormatId = DEFAULT_FORMAT,
 ) -> None:
     """Render the reel to `output`, reporting the adapter's real progress.
 
@@ -127,14 +199,7 @@ async def render_reel(
     if output.exists():
         # Never overwrite an existing file, such as a previous render.
         raise RenderError("failed", "The output file already exists.")
-    request = {
-        "composition": COMPOSITION,
-        "output": str(output),
-        "props": {
-            **brief.model_dump(include={"title", "subtitle"}),
-            **brand.model_dump(),
-        },
-    }
+    request = render_request(brief, brand, output, format_id)
     try:
         process = await asyncio.create_subprocess_exec(
             *render_command(),

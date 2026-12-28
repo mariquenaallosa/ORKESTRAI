@@ -11,7 +11,7 @@ import sys
 import time
 
 request = json.loads(sys.stdin.read())
-title = request["props"]["title"]
+title = request["props"].get("title") or request["props"]["name"]
 
 
 def emit(event):

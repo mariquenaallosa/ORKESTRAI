@@ -9,24 +9,24 @@ import {
 
 import type { BrandColors } from '../../render/protocol.ts'
 import { Vinyl } from '../components/Vinyl.tsx'
+import { FONT, useDesignScale, type WithVideo } from '../lib/video.ts'
 
 export const REEL_WIDTH = 1080
 export const REEL_HEIGHT = 1920
 export const REEL_FPS = 30
 export const REEL_DURATION_IN_FRAMES = 15 * REEL_FPS
 /** The brand comes from the client's profile; nothing here is client specific. */
-export type BrandReelProps = {
+export type BrandReelProps = WithVideo & {
   title: string
   subtitle: string
   slogan: string
   colors: BrandColors
 }
 
-const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif'
-
 export function BrandReel({ title, subtitle, slogan, colors }: BrandReelProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
+  const scale = useDesignScale()
 
   const vinylIn = spring({ frame, fps, config: { damping: 200 } })
   const titleIn = spring({ frame: frame - 20, fps, config: { damping: 14 } })
@@ -55,11 +55,11 @@ export function BrandReel({ title, subtitle, slogan, colors }: BrandReelProps) {
         style={{
           justifyContent: 'flex-start',
           alignItems: 'center',
-          paddingTop: 260,
+          paddingTop: 260 * scale,
         }}
       >
         <div style={{ transform: `scale(${vinylIn})` }}>
-          <Vinyl size={720} rotation={(frame / fps) * 200} colors={colors} />
+          <Vinyl size={720 * scale} rotation={(frame / fps) * 200} colors={colors} />
         </div>
       </AbsoluteFill>
 
@@ -67,18 +67,18 @@ export function BrandReel({ title, subtitle, slogan, colors }: BrandReelProps) {
         style={{
           justifyContent: 'flex-end',
           alignItems: 'center',
-          padding: '0 90px 360px',
+          padding: `0 ${90 * scale}px ${360 * scale}px`,
           textAlign: 'center',
         }}
       >
         <h1
           style={{
             margin: 0,
-            fontSize: 128,
+            fontSize: 128 * scale,
             fontWeight: 800,
-            letterSpacing: -2,
+            letterSpacing: -2 * scale,
             lineHeight: 1.05,
-            transform: `translateY(${(1 - titleIn) * 80}px)`,
+            transform: `translateY(${(1 - titleIn) * 80 * scale}px)`,
             opacity: titleIn,
           }}
         >
@@ -86,8 +86,8 @@ export function BrandReel({ title, subtitle, slogan, colors }: BrandReelProps) {
         </h1>
         <p
           style={{
-            margin: '36px 0 0',
-            fontSize: 52,
+            margin: `${36 * scale}px 0 0`,
+            fontSize: 52 * scale,
             lineHeight: 1.25,
             color: colors.muted,
             opacity: subtitleOpacity,
@@ -98,12 +98,12 @@ export function BrandReel({ title, subtitle, slogan, colors }: BrandReelProps) {
       </AbsoluteFill>
 
       <AbsoluteFill
-        style={{ justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 150 }}
+        style={{ justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 150 * scale }}
       >
         <p
           style={{
             margin: 0,
-            fontSize: 60,
+            fontSize: 60 * scale,
             fontWeight: 700,
             color: colors.accent,
             opacity: frame >= sloganStart ? sloganIn : 0,

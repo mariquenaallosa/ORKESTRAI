@@ -119,6 +119,9 @@ def test_render_reports_real_progress_and_writes_the_video(
     assert json.loads(log.read_text()) == {
         "composition": "BrandReel",
         "output": str(output),
+        "format": "9x16",
+        "fps": 30,
+        "durationSeconds": 15,
         "props": {
             "title": "Aldisco",
             "subtitle": "Sub",
@@ -585,6 +588,123 @@ def test_reel_input_is_validated():
     assert unsafe.status_code == 422
     assert unknown.status_code == 404
     assert unknown.json() == {"detail": "Client not found."}
+
+
+def test_templates_catalog_lists_templates_and_formats():
+    async def go():
+        async with client() as http:
+            return (await http.get("/creative/templates")).json()
+
+    data = asyncio.run(go())
+    assert [t["id"] for t in data["templates"]] == [
+        "BrandReel",
+        "TitleCard",
+        "LowerThird",
+    ]
+    assert data["formats"] == [
+        {"id": "9x16", "width": 1080, "height": 1920},
+        {"id": "4x5", "width": 1080, "height": 1350},
+        {"id": "1x1", "width": 1080, "height": 1080},
+        {"id": "16x9", "width": 1920, "height": 1080},
+    ]
+    assert data["frame_rates"] == [24, 25, 30]
+    assert (data["min_duration_seconds"], data["max_duration_seconds"]) == (5, 60)
+
+
+def test_render_request_follows_the_template(fake_renderer, tmp_path, monkeypatch):
+    log = tmp_path / "request.json"
+    monkeypatch.setenv("FAKE_REQUEST_LOG", str(log))
+    brief = ReelBrief(
+        client_id="aldisco",
+        title="Entrevista",
+        template="LowerThird",
+        name=" Ana ",
+        role="Host",
+        fps=25,
+        duration_seconds=6,
+    )
+
+    async def go():
+        await render.render_reel(
+            brief,
+            aldisco_brand(),
+            tmp_path / "lower.mp4",
+            on_progress=lambda _: None,
+            format_id="1x1",
+        )
+
+    asyncio.run(go())
+    assert json.loads(log.read_text()) == {
+        "composition": "LowerThird",
+        "output": str(tmp_path / "lower.mp4"),
+        "format": "1x1",
+        "fps": 25,
+        "durationSeconds": 6,
+        "props": {"name": "Ana", "role": "Host", "colors": ALDISCO_COLORS},
+    }
+    card = ReelBrief(client_id="aldisco", title="T", template="TitleCard", text="X")
+    assert render.template_props(card, aldisco_brand()) == {
+        "title": "T",
+        "text": "X",
+        "colors": ALDISCO_COLORS,
+    }
+
+
+def test_template_brief_fields_are_validated():
+    async def go():
+        async with client() as http:
+            post = lambda body: http.post(
+                f"{REELS}/background",
+                json={"client_id": "aldisco", "title": "A", **body},
+            )
+            return [
+                await post({"template": "Other"}),
+                await post({"template": "LowerThird"}),
+                await post({"fps": 60}),
+                await post({"duration_seconds": 4}),
+                await post({"duration_seconds": 61}),
+                await post({"text": "x" * 201}),
+            ]
+
+    responses = asyncio.run(go())
+    assert [r.status_code for r in responses] == [422] * 6
+    assert "A lower third needs a name." in responses[1].text
+
+
+def test_verification_checks_the_requested_frame_rate_and_length(
+    fake_renderer, tmp_path, monkeypatch
+):
+    short = make_video(tmp_path / "short.mp4", "1080x1920", 6)
+    monkeypatch.setenv("FAKE_REEL_SOURCE", str(short))
+
+    async def go():
+        async with client() as http:
+            ok = await http.post(
+                f"{REELS}/background",
+                json={"client_id": "aldisco", "title": "A", "duration_seconds": 6},
+            )
+            wrong_fps = await http.post(
+                f"{REELS}/background",
+                json={
+                    "client_id": "aldisco",
+                    "title": "A",
+                    "duration_seconds": 6,
+                    "fps": 25,
+                },
+            )
+            ids = [ok.json()["run_id"], wrong_fps.json()["run_id"]]
+            return [(await http.get(f"{REELS}/{i}")).json() for i in ids], ids
+
+    (ok, wrong), ids = asyncio.run(go())
+    assert ok["status"] == "completed"
+    assert ok["steps"][1]["output"] == "1080×1920, 30 fps, 6.0 s, h264"
+    assert json.loads(saved_run(UUID(ids[0])).brief) == {
+        "client_id": "aldisco",
+        "title": "A",
+        "duration_seconds": 6,
+    }
+    assert wrong["status"] == "failed"
+    assert wrong["steps"][1]["status"] == "failed"
 
 
 def test_workflows_do_not_share_runs(fake_renderer, monkeypatch):

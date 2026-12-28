@@ -26,6 +26,7 @@ import {
   ProgressThrottle,
   formatEvent,
   parseRequest,
+  videoConfig,
   type RenderEvent,
 } from './protocol.ts'
 
@@ -83,7 +84,8 @@ async function main(): Promise<number> {
       return EXIT_CANCELLED
     }
 
-    const inputProps = request.props
+    // The composition reads its size, frame rate and length from `video`.
+    const inputProps = { ...request.props, video: videoConfig(request) }
     const composition = await selectComposition({
       serveUrl,
       id: request.composition,

@@ -23,6 +23,7 @@ from app.render import (
     RenderProgress,
 )
 from app.render import render_reel as default_render
+from app.templates import DEFAULT_FORMAT, FORMATS, FormatId
 from app.tools import (
     REMOTION_RENDER,
     MediaInfo,
@@ -45,9 +46,6 @@ RENDER_PROVIDER = "remotion"
 VIDEO_FILE = "reel.mp4"
 THUMBNAIL_FILE = "thumbnail.jpg"
 MEDIA_FILES = {VIDEO_FILE: "video/mp4", THUMBNAIL_FILE: "image/jpeg"}
-# The BrandReel composition's format, checked after every render.
-EXPECTED_FORMAT = {"width": 1080, "height": 1920, "fps": 30.0, "codec": "h264"}
-EXPECTED_SECONDS = 15.0
 DURATION_TOLERANCE_SECONDS = 0.5
 
 CREATE_REEL = WorkflowDefinition(
@@ -78,10 +76,21 @@ def describe(info: MediaInfo) -> str:
     )
 
 
-def matches_expected_format(info: MediaInfo) -> bool:
-    actual = info.model_dump(include=set(EXPECTED_FORMAT))
-    return actual == EXPECTED_FORMAT and (
-        abs(info.duration_seconds - EXPECTED_SECONDS) <= DURATION_TOLERANCE_SECONDS
+def matches_expected_format(
+    info: MediaInfo, brief: ReelBrief, format_id: FormatId = DEFAULT_FORMAT
+) -> bool:
+    """Whether the video has the size, frame rate and length the brief asked for."""
+    width, height = FORMATS[format_id]
+    expected = {
+        "width": width,
+        "height": height,
+        "fps": float(brief.fps),
+        "codec": "h264",
+    }
+    actual = info.model_dump(include=set(expected))
+    return actual == expected and (
+        abs(info.duration_seconds - brief.duration_seconds)
+        <= DURATION_TOLERANCE_SECONDS
     )
 
 
@@ -179,7 +188,7 @@ async def run_create_reel(
             "probe_media", {"directory": directory, "file": VIDEO_FILE}
         )
         assert isinstance(info, MediaInfo)
-        if not matches_expected_format(info):
+        if not matches_expected_format(info, brief):
             raise TaskError(f"Unexpected video format: {describe(info)}.")
         await use_tool(
             "make_thumbnail",
@@ -199,7 +208,7 @@ async def run_create_reel(
     results = await execute_plan(
         build_plan(CREATE_REEL, router.agents),
         router,
-        input=brief.model_dump_json(),
+        input=brief.stored(),
         on_status=emit,
         cancelled=cancelled,
     )

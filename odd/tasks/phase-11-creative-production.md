@@ -1,0 +1,35 @@
+# Phase 11 — Advanced creative production
+
+Objective: templates, motion graphics, subtitles, audio, formats, multi-format runs, campaigns and preview on the real Remotion pipeline.
+Branch: feat/creative-production. Delivery: ask-on-risk. Runners: `uv run --locked pytest|ruff`, frontend `npm run lint|typecheck|test|build`, remotion-studio `npm run typecheck|test`.
+
+## Specs
+
+Master plan "FASE 11 — Producción creativa avanzada" (verbatim): "Plantillas.", "Motion graphics.", "Subtítulos.", "Audio.", "Adaptaciones.", "Campañas.", "Producciones múltiples.", "Previsualización."
+
+- S1 Templates: composition catalog BrandReel, TitleCard (title, text, logo), LowerThird (name and role over a brand background); validated in the backend (`app/templates.py`) and in the adapter.
+- S2 Motion graphics: animated client logo (fade and scale, image unaltered) chosen from `clients/<id>/assets/logos`, and an animated lower third. Selected assets are copied into a temporary per-render publicDir (`staticFile`); originals stay untouched.
+- S3 Subtitles: uploaded `.srt` or typed timed lines, validated (`app/captions.py`) and burned in.
+- S4 Audio: optional music track from `assets/audio` with volume and fade; requires the confirmation «Tengo los derechos de uso de este audio», recorded in the run, otherwise 422. Tool `normalize_audio` (FFmpeg loudnorm, -14 LUFS) writes a new file. verify checks an audio stream exists.
+- S5 Formats: 1080×1920, 1080×1350, 1080×1080, 1920×1080; configurable duration and fps within limits.
+- S6 Multiple productions: several formats per run, steps `render-<format>` and `verify-<format>`, rendered sequentially (MAX_CONCURRENT_RENDERS stays 1). Optional campaign name in the brief; Creative page groups productions by campaign. No migration: everything goes in the brief JSON.
+- S7 Preview: adapter `still` mode (renderStill) returns a PNG of the requested frame, shown in the panel, without rendering the video.
+- S8 Frontend: Creative page gains template, formats, logo, music + rights checkbox, subtitles, campaign and a "Preview" button; results per format.
+- S9 Acceptance: one real Aldisco render in 1080×1920 and 1080×1080 in a single run with logo, .srt subtitles and normalized music; FFprobe confirms each file's size, duration and audio stream. Audio without rights confirmation → 422. Invalid .srt or another client's asset → clear error. Preview returns a PNG without rendering video. Original logo and audio keep the same hash. Old reel runs and the minimal brief still work. All checks pass.
+
+No new dependencies. Out of scope: Faster-Whisper, video import/cutting, transitions, music visualizer, codec/bitrate controls, Remotion Player.
+
+## Tasks
+
+- [x] T1 S1,S5 — templates and formats in adapter and backend brief (inline) — RED observed in remotion-studio (missing videoConfig export); backend tests written alongside
+- [ ] T2 S2,S3 — logo, lower third, subtitles (inline)
+- [ ] T3 S4 — audio and normalization (inline)
+- [ ] T4 S6 — multiple formats per run and campaigns (inline)
+- [ ] T5 S7,S8 — preview and frontend (inline)
+- [ ] T6 S9 — docs (README, DEVELOPMENT_STATUS, ADR 0008), full checks, independent verifier (items 3 render contract, 6 media)
+
+Route evidence: units depend on each other (backend on adapter protocol, frontend on API); no writer trigger; parent writes inline.
+
+## Log
+
+- L1 (2026-12-28) User approved the proposal "¿Aprobás la Fase 11 así, dejando Faster-Whisper para más adelante?" with: "si"

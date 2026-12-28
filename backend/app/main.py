@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy import Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import agent_admin, clients, storage, teams, tools, workflow_defs
+from app import agent_admin, clients, storage, teams, templates, tools, workflow_defs
 from app.agents import registered_agents
 from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -636,6 +636,12 @@ def event_stream(
 
 # --- create-reel -------------------------------------------------------------
 
+
+@app.get("/creative/templates")
+async def get_creative_templates() -> templates.TemplateCatalog:
+    return templates.catalog()
+
+
 REELS = f"/workflows/{CREATE_REEL.id}/runs"
 
 
@@ -652,7 +658,7 @@ async def execute_and_save_reel(
         database(),
         run_id=run_id,
         workflow_id=CREATE_REEL.id,
-        brief=brief.model_dump_json(),
+        brief=brief.stored(),
         client_id=client.id,
     )
     run = await run_create_reel(
