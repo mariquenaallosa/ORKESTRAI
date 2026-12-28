@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy import Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import agent_admin, clients, storage, teams, tools
+from app import agent_admin, clients, storage, teams, tools, workflow_defs
 from app.agents import registered_agents
 from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -185,6 +185,79 @@ def duplicate_agent_profile(
 @app.get("/agent-profiles/{agent_id}/versions", responses=AGENT_NOT_FOUND)
 def list_agent_versions(agent_id: str) -> list[AgentProfile]:
     return agent_errors(lambda: agent_admin.list_versions(agent_id))
+
+
+# --- workflow definitions ----------------------------------------------------
+
+WORKFLOW_NOT_FOUND = {404: {"description": "Workflow not found"}}
+WorkflowGraph = workflow_defs.WorkflowGraph
+
+
+def workflow_errors(action):
+    """Run a workflow definition action, turning its errors into HTTP responses."""
+    try:
+        return action()
+    except workflow_defs.WorkflowNotFound as exc:
+        raise HTTPException(status_code=404, detail="Workflow not found.") from exc
+    except workflow_defs.WorkflowExists as exc:
+        raise HTTPException(status_code=409, detail="Workflow already exists.") from exc
+    except workflow_defs.WorkflowConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except workflow_defs.WorkflowInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (workflow_defs.WorkflowFileError, ProfileError) as exc:
+        logger.exception("Workflow files could not be used")
+        raise HTTPException(
+            status_code=500, detail="The workflow files could not be used."
+        ) from exc
+
+
+@app.post("/workflows/validate")
+def validate_workflow(request: WorkflowGraph) -> workflow_defs.Validation:
+    return workflow_defs.validate(request)
+
+
+@app.get("/workflow-definitions")
+def list_workflow_definitions() -> workflow_defs.WorkflowList:
+    return workflow_errors(workflow_defs.list_workflows)
+
+
+@app.get("/workflow-definitions/{workflow_id}", responses=WORKFLOW_NOT_FOUND)
+def get_workflow_definition(workflow_id: str) -> WorkflowGraph:
+    builtin = workflow_defs.builtin_graphs().get(workflow_id)
+    if builtin is not None:
+        return builtin
+    return workflow_errors(lambda: workflow_defs.get_workflow(workflow_id))
+
+
+@app.post("/workflow-definitions", status_code=201)
+def create_workflow_definition(request: WorkflowGraph) -> WorkflowGraph:
+    return workflow_errors(lambda: workflow_defs.create_workflow(request))
+
+
+@app.put("/workflow-definitions/{workflow_id}", responses=WORKFLOW_NOT_FOUND)
+def update_workflow_definition(
+    workflow_id: str, request: WorkflowGraph
+) -> WorkflowGraph:
+    return workflow_errors(lambda: workflow_defs.update_workflow(workflow_id, request))
+
+
+@app.post(
+    "/workflow-definitions/{workflow_id}/duplicate",
+    status_code=201,
+    responses=WORKFLOW_NOT_FOUND,
+)
+def duplicate_workflow_definition(
+    workflow_id: str, request: workflow_defs.DuplicateWorkflow
+) -> WorkflowGraph:
+    return workflow_errors(
+        lambda: workflow_defs.duplicate_workflow(workflow_id, request)
+    )
+
+
+@app.get("/workflow-definitions/{workflow_id}/versions", responses=WORKFLOW_NOT_FOUND)
+def list_workflow_versions(workflow_id: str) -> list[WorkflowGraph]:
+    return workflow_errors(lambda: workflow_defs.list_versions(workflow_id))
 
 
 # --- teams -------------------------------------------------------------------

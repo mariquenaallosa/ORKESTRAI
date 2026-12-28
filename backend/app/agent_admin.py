@@ -113,6 +113,19 @@ def write_config_file(path: Path, text: str, *, exclusive: bool) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def archive_version(history: Path, version: int, current: Path) -> None:
+    """Copy the current file to ``history/v<version>.yaml`` without replacing."""
+    archive = history / f"v{version}.yaml"
+    text = current.read_text(encoding="utf-8")
+    try:
+        write_config_file(archive, text, exclusive=True)
+    except FileExistsError as exc:
+        # A save that failed after archiving left this exact copy, so it can
+        # be kept. Any other archived text is never replaced.
+        if archive.is_symlink() or archive.read_text(encoding="utf-8") != text:
+            raise ProfileError(f"Version {version} is already archived.") from exc
+
+
 def _validate(profile: AgentProfile) -> None:
     current = catalog.get_catalog()
     errors = assignment_errors(
@@ -154,17 +167,7 @@ def update_agent(agent_id: str, profile: AgentProfile) -> AgentProfile:
         if profile.version != current.version:
             raise AgentConflict("The agent changed since it was loaded. Reload it.")
         path = _profile_path(agent_id)
-        archive = _history_dir(agent_id) / f"v{current.version}.yaml"
-        text = path.read_text(encoding="utf-8")
-        try:
-            write_config_file(archive, text, exclusive=True)
-        except FileExistsError as exc:
-            # A save that failed after archiving left this exact copy, so
-            # it can be kept. Any other archived text is never replaced.
-            if archive.is_symlink() or archive.read_text(encoding="utf-8") != text:
-                raise ProfileError(
-                    f"Version {current.version} is already archived."
-                ) from exc
+        archive_version(_history_dir(agent_id), current.version, path)
         saved = profile.model_copy(update={"version": current.version + 1})
         write_config_file(path, _dump(saved), exclusive=False)
         catalog.clear_catalog()

@@ -3,7 +3,7 @@ import shutil
 import pytest
 from sqlalchemy import select
 
-from app import catalog, clients, main, storage, teams, tools
+from app import catalog, clients, main, storage, teams, tools, workflow_defs
 from app.database import dispose_engines
 from app.models import workflow_events, workflow_runs
 
@@ -42,6 +42,14 @@ def teams_dir(tmp_path_factory, monkeypatch):
     """An empty teams folder, so tests never write to config/teams."""
     path = tmp_path_factory.mktemp("teams") / "teams"
     monkeypatch.setattr(teams, "TEAMS_DIR", path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def workflows_dir(tmp_path_factory, monkeypatch):
+    """An empty workflows folder, so tests never write to config/workflows."""
+    path = tmp_path_factory.mktemp("workflows") / "workflows"
+    monkeypatch.setattr(workflow_defs, "WORKFLOWS_DIR", path)
     return path
 
 
