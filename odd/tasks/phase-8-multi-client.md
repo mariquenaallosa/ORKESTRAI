@@ -18,7 +18,7 @@ Branch: `feat/multi-client`. Delivery: ask-on-risk. Runners: pytest (backend), v
 
 - T1 S1-S3 clients, brand profiles, assets, Aldisco — inline — done 76dfcc8 (RED: import error; GREEN 28 client tests, 132 passed, ruff clean)
 - T2 S3-S6 isolated productions, migration 0004, brand-driven reel, `brand-reel` skill — inline — done (RED: ReelBrand import, protocol 'Unknown composition', 0004 missing; GREEN 137 passed, remotion 4 tests + typecheck)
-- T3 S7 frontend Clients page + Creative selector — inline — pending
+- T3 S7 frontend Clients page + Creative selector — inline — done (RED: 9 failing; GREEN 21 tests, lint, typecheck, build)
 - T4 docs (README, DEVELOPMENT_STATUS, ADR 0005) + real E2E render — inline — pending
 - T5 independent verifier — delegated (high-risk: migration item 1, path isolation/upload item 2) — pending
 
@@ -28,3 +28,4 @@ Branch: `feat/multi-client`. Delivery: ask-on-risk. Runners: pytest (backend), v
 - L2 (2026-12-28) §25 defines no Aldisco colors; the reel palette came from the ORKESTRAI interface palette (§27 "provisional"). Kept in `clients/aldisco/client.yaml` marked provisional, to replace once approved.
 - L3 (2026-12-28) Migrations run with `PRAGMA foreign_keys=ON`; a batch downgrade of `workflow_runs` copies and drops the table and cascades away every event (scratch check: 0 events left). 0004 downgrade uses native `ALTER TABLE ... DROP COLUMN` (SQLite 3.45); round-trip test keeps runs and events.
 - L4 (2026-12-28) Reel listing and file download require `client_id` and check the run's stored client; detail/events/cancel stay keyed by the random run UUID.
+- L5 (2026-12-28) Frontend has no formatter config; a default `npx prettier` run reformatted unrelated files. Reverted: untouched files restored from HEAD, edits reapplied to clean files; new files formatted single quotes, no semicolons, width 100. An unrequested change to `errorFrom` (list `detail` messages) was dropped because `ControlCenterPage` pins the generic message.

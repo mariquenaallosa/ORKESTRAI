@@ -5,6 +5,7 @@ export type Route = (request: {
   method: string
   headers: Headers
   body: unknown
+  rawBody: unknown
 }) => Response | undefined
 
 export function json(body: unknown, status = 200): Response {
@@ -30,7 +31,7 @@ export function fakeBackend(route: Route) {
     const headers = new Headers(init?.headers)
     calls.push({ url, method, headers })
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
-    const response = route({ url, method, headers, body })
+    const response = route({ url, method, headers, body, rawBody: init?.body })
     if (!response) {
       throw new Error(`Unexpected request: ${method} ${url}`)
     }

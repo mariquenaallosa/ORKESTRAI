@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Building2,
   Clapperboard,
   LayoutDashboard,
   type LucideIcon,
@@ -12,6 +13,7 @@ import { cn } from '@/lib/utils'
 const NAVIGATION: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/control', label: 'Control Center', icon: Workflow },
+  { to: '/clients', label: 'Clients', icon: Building2 },
   { to: '/creative', label: 'Creative', icon: Clapperboard },
   { to: '/skills', label: 'Skills', icon: BookOpen },
 ]

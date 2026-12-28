@@ -35,7 +35,7 @@ function RenderProgress({ progress }: { progress: number | null }) {
   )
 }
 
-function ReelResult({ run }: { run: WorkflowRun }) {
+function ReelResult({ run, clientId }: { run: WorkflowRun; clientId: string }) {
   const verify = run.steps.find((step) => step.agent === 'verify')
   const probe = verify?.tools.find((use) => use.tool === 'probe_media')?.output
   return (
@@ -51,13 +51,13 @@ function ReelResult({ run }: { run: WorkflowRun }) {
         <div className="flex flex-wrap items-start gap-6">
           <video
             controls
-            src={reelFileUrl(run.run_id, 'reel.mp4')}
+            src={reelFileUrl(run.run_id, clientId, 'reel.mp4')}
             className="w-72 rounded-md bg-black"
             aria-label="Rendered reel"
           />
           <div className="flex flex-col gap-3">
             <img
-              src={reelFileUrl(run.run_id, 'thumbnail.jpg')}
+              src={reelFileUrl(run.run_id, clientId, 'thumbnail.jpg')}
               alt="Reel thumbnail"
               className="w-28 rounded-md"
             />
@@ -76,7 +76,7 @@ function ReelResult({ run }: { run: WorkflowRun }) {
               </dl>
             )}
             <a
-              href={reelFileUrl(run.run_id, 'reel.mp4')}
+              href={reelFileUrl(run.run_id, clientId, 'reel.mp4')}
               download
               className="text-sm underline underline-offset-4"
             >
@@ -89,7 +89,7 @@ function ReelResult({ run }: { run: WorkflowRun }) {
   )
 }
 
-export function ReelMonitor({ runId }: { runId: string }) {
+export function ReelMonitor({ runId, clientId }: { runId: string; clientId: string }) {
   const { events, outcome, error } = useFollowRun(runId, 'create-reel')
   const cancel = useMutation({ mutationFn: () => cancelReelRun(runId) })
   const running = outcome === null && error === null
@@ -165,7 +165,7 @@ export function ReelMonitor({ runId }: { runId: string }) {
             <AlertDescription>{outcome.message}</AlertDescription>
           </Alert>
         )}
-        {outcome?.kind === 'finished' && <ReelResult run={outcome.run} />}
+        {outcome?.kind === 'finished' && <ReelResult run={outcome.run} clientId={clientId} />}
       </CardContent>
     </Card>
   )

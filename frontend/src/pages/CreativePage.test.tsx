@@ -13,13 +13,28 @@ function event(step: string, status: string, extra: object = {}) {
   return { run_id: RUN_ID, step, status, timestamp: '2026-12-28T12:00:00Z', ...extra }
 }
 
+const CLIENTS = {
+  clients: [
+    { id: 'aldisco', name: 'Aldisco' },
+    { id: 'test-label', name: 'Test Label' },
+  ],
+  issues: [],
+}
+
 const PROBE = { width: 1080, height: 1920, fps: 30, duration_seconds: 15, codec: 'h264' }
 
 describe('CreativePage', () => {
   it('renders a reel with real progress and shows the preview and its data', async () => {
     const calls = fakeBackend(({ url, method, body }) => {
+      if (url === '/api/clients') {
+        return json(CLIENTS)
+      }
       if (url === `${REELS}/background` && method === 'POST') {
-        expect(body).toEqual({ title: 'Summer Session', subtitle: 'Vinyl culture' })
+        expect(body).toEqual({
+          client_id: 'test-label',
+          title: 'Summer Session',
+          subtitle: 'Vinyl culture',
+        })
         return json({ run_id: RUN_ID }, 202)
       }
       if (url === `${REELS}/${RUN_ID}/events/stream`) {
@@ -61,15 +76,19 @@ describe('CreativePage', () => {
 
     const start = screen.getByRole('button', { name: 'Render reel' })
     expect(start).toBeDisabled()
+    const client = screen.getByLabelText('Client')
+    expect(await within(client).findByRole('option', { name: 'Test Label' })).toBeInTheDocument()
+    expect(client).toHaveValue('aldisco')
+    await user.selectOptions(client, 'test-label')
     await user.type(screen.getByLabelText('Title'), 'Summer Session')
     await user.type(screen.getByLabelText('Subtitle'), 'Vinyl culture')
     await user.click(start)
 
     const video = await screen.findByLabelText('Rendered reel')
-    expect(video).toHaveAttribute('src', `${REELS}/${RUN_ID}/files/reel.mp4`)
+    expect(video).toHaveAttribute('src', `${REELS}/${RUN_ID}/files/reel.mp4?client_id=test-label`)
     expect(screen.getByRole('img', { name: 'Reel thumbnail' })).toHaveAttribute(
       'src',
-      `${REELS}/${RUN_ID}/files/thumbnail.jpg`,
+      `${REELS}/${RUN_ID}/files/thumbnail.jpg?client_id=test-label`,
     )
     const progress = screen.getByRole('progressbar', { name: 'Render progress' })
     expect(progress).toHaveAttribute('aria-valuenow', '100')
@@ -86,6 +105,9 @@ describe('CreativePage', () => {
 
   it('shows a failed render without a preview', async () => {
     fakeBackend(({ url, method }) => {
+      if (url === '/api/clients') {
+        return json(CLIENTS)
+      }
       if (url === `${REELS}/background` && method === 'POST') {
         return json({ run_id: RUN_ID }, 202)
       }
@@ -116,6 +138,7 @@ describe('CreativePage', () => {
     const user = userEvent.setup()
     renderApp('/creative')
 
+    await screen.findByRole('option', { name: 'Aldisco' })
     await user.type(screen.getByLabelText('Title'), 'Summer Session')
     await user.click(screen.getByRole('button', { name: 'Render reel' }))
 
@@ -128,8 +151,23 @@ describe('CreativePage', () => {
     )
   })
 
+  it('needs a client before it can render', async () => {
+    fakeBackend(({ url }) =>
+      url === '/api/clients' ? json({ clients: [], issues: [] }) : undefined,
+    )
+    const user = userEvent.setup()
+    renderApp('/creative')
+
+    expect(await screen.findByText('Create a client first.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Title'), 'Summer Session')
+    expect(screen.getByRole('button', { name: 'Render reel' })).toBeDisabled()
+  })
+
   it('reports that another render is running', async () => {
     fakeBackend(({ url, method }) => {
+      if (url === '/api/clients') {
+        return json(CLIENTS)
+      }
       if (url === `${REELS}/background` && method === 'POST') {
         return json({ detail: 'A render is already running.' }, 409)
       }
@@ -138,6 +176,7 @@ describe('CreativePage', () => {
     const user = userEvent.setup()
     renderApp('/creative')
 
+    await screen.findByRole('option', { name: 'Aldisco' })
     await user.type(screen.getByLabelText('Title'), 'Summer Session')
     await user.click(screen.getByRole('button', { name: 'Render reel' }))
 
