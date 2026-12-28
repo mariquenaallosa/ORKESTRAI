@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
@@ -28,11 +29,12 @@ from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
 from app.database import get_engine
 from app.events import EventBus
+from app.generic_workflow import GraphRun, run_graph
 from app.ollama import OllamaError
 from app.profiles import AgentProfile, ProfileError
 from app.reel import CREATE_REEL, MEDIA_FILES, run_create_reel
 from app.render import ReelBrief
-from app.skills import Skill, SkillIssue
+from app.skills import SKILL_NAME_PATTERN, Skill, SkillIssue
 from app.tools import TOOLS
 from app.workflow import (
     COPY_REVIEW,
@@ -784,3 +786,139 @@ async def get_reel_file(
     ):
         raise HTTPException(status_code=404, detail="File not found.")
     return FileResponse(path, media_type=media_type)
+
+
+# --- saved workflow graphs ---------------------------------------------------
+# These routes come after the built-in ones, so /workflows/copy-review/... and
+# /workflows/create-reel/... keep their own handlers.
+
+GRAPH_RUNS = "/workflows/{workflow_id}/runs"
+
+
+def saved_workflow_id(workflow_id: str) -> str:
+    """Accept only ids of saved graphs; built-in and invalid ids are not found."""
+    if (
+        not re.fullmatch(SKILL_NAME_PATTERN, workflow_id)
+        or len(workflow_id) > 40
+        or workflow_id in workflow_defs.RESERVED_IDS
+    ):
+        raise HTTPException(status_code=404, detail="Workflow not found.")
+    return workflow_id
+
+
+async def execute_and_save_graph(
+    graph: workflow_defs.WorkflowGraph,
+    brief: str,
+    run_id: UUID,
+    cancellation: asyncio.Event | None = None,
+) -> WorkflowRun:
+    run = await run_graph(
+        graph,
+        brief,
+        run_id=run_id,
+        record_event=record_workflow_event,
+        cancellation=cancellation,
+    )
+    save_finished_run(run)
+    return run
+
+
+async def execute_background_graph(
+    graph: workflow_defs.WorkflowGraph, brief: str, run_id: UUID
+) -> None:
+    await run_in_background(
+        run_id,
+        execute_and_save_graph(graph, brief, run_id, _background_runs.get(run_id)),
+    )
+
+
+@app.post(
+    GRAPH_RUNS + "/background",
+    status_code=202,
+    responses={**WORKFLOW_NOT_FOUND, 422: {"description": "Invalid workflow"}},
+)
+async def start_graph_run(
+    workflow_id: str, request: CopywriterBrief, background_tasks: BackgroundTasks
+) -> AcceptedWorkflowRun:
+    saved_workflow_id(workflow_id)
+    # The graph is read and checked once; the run keeps this version even if
+    # the workflow is edited while it runs.
+    graph = workflow_errors(lambda: workflow_defs.get_workflow(workflow_id))
+    errors = workflow_defs.validation_errors(graph)
+    if errors:
+        raise HTTPException(
+            status_code=422, detail="Invalid workflow: " + " ".join(errors)
+        )
+    run_id = uuid4()
+    storage.create_run(
+        database(),
+        run_id=run_id,
+        workflow_id=workflow_id,
+        brief=request.brief,
+        workflow_version=graph.version,
+    )
+    _background_runs[run_id] = asyncio.Event()
+    background_tasks.add_task(execute_background_graph, graph, request.brief, run_id)
+    return AcceptedWorkflowRun(run_id=run_id)
+
+
+@app.get(GRAPH_RUNS, responses=WORKFLOW_NOT_FOUND)
+async def list_graph_runs(workflow_id: str) -> list[WorkflowRunSummary]:
+    saved_workflow_id(workflow_id)
+    return [
+        WorkflowRunSummary(run_id=run.run_id, status=run.status, provider=run.provider)
+        for run in storage.list_finished_runs(database(), workflow_id)
+    ]
+
+
+@app.get(
+    GRAPH_RUNS + "/{run_id}",
+    responses={
+        404: {"description": "Workflow run not found"},
+        500: {"description": "Workflow result could not be saved"},
+    },
+)
+async def get_graph_run(workflow_id: str, run_id: UUID) -> GraphRun:
+    run = finished_run(saved_workflow_id(workflow_id), run_id)
+    row = workflow_run(workflow_id, run_id)
+    return GraphRun(
+        **run.model_dump(), workflow_version=row.workflow_version if row else None
+    )
+
+
+@app.post(
+    GRAPH_RUNS + "/{run_id}/cancel",
+    status_code=202,
+    responses={
+        200: {"description": "Workflow run already cancelled"},
+        404: {"description": "Workflow run not found"},
+        409: {"description": "Workflow run already finished"},
+    },
+)
+async def cancel_graph_run(workflow_id: str, run_id: UUID) -> Response:
+    return cancel_run(saved_workflow_id(workflow_id), run_id)
+
+
+@app.get(
+    GRAPH_RUNS + "/{run_id}/events",
+    responses={404: {"description": "Workflow events not found"}},
+    response_model_exclude_none=True,
+)
+async def get_graph_events(workflow_id: str, run_id: UUID) -> list[WorkflowStepEvent]:
+    return run_events(saved_workflow_id(workflow_id), run_id)
+
+
+@app.get(
+    GRAPH_RUNS + "/{run_id}/events/stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"text/event-stream": {}}},
+        404: {"description": "Workflow events not found"},
+    },
+)
+async def get_graph_event_stream(
+    workflow_id: str,
+    run_id: UUID,
+    last_event_id: Annotated[str | None, Header()] = None,
+) -> StreamingResponse:
+    return event_stream(saved_workflow_id(workflow_id), run_id, last_event_id)

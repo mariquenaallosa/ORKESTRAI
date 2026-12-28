@@ -23,6 +23,8 @@ workflow_runs = Table(
     Column("workflow_id", String, nullable=False),
     # The client a run produces for; NULL for runs that belong to no client.
     Column("client_id", String),
+    # The saved workflow version a run started with; NULL for built-ins.
+    Column("workflow_version", Integer),
     Column("brief", Text, nullable=False),
     Column("status", String, nullable=False),
     Column("provider", String),

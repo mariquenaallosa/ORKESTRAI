@@ -18,6 +18,7 @@ def create_run(
     workflow_id: str,
     brief: str,
     client_id: str | None = None,
+    workflow_version: int | None = None,
 ) -> None:
     with engine.begin() as connection:
         connection.execute(
@@ -25,6 +26,7 @@ def create_run(
                 run_id=str(run_id),
                 workflow_id=workflow_id,
                 client_id=client_id,
+                workflow_version=workflow_version,
                 brief=brief,
                 status="running",
                 created_at=datetime.now(UTC),

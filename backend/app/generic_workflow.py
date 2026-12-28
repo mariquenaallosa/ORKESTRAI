@@ -1,0 +1,119 @@
+"""Run a saved workflow graph: each node runs its agent's profile."""
+
+import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime
+from uuid import UUID
+
+from app.agents import registered_agents
+from app.catalog import Catalog, get_catalog
+from app.copywriter import COPYWRITER_ID, OLLAMA_PROVIDER
+from app.ollama import OllamaError
+from app.orchestrator.executor import execute_plan
+from app.orchestrator.plan import TaskContext, TaskError
+from app.orchestrator.planner import build_plan
+from app.orchestrator.router import Router
+from app.profiles import profile_skills
+from app.workflow import (
+    WorkflowRun,
+    WorkflowStep,
+    WorkflowStepEvent,
+    agent_call,
+    call_ollama,
+    run_provider,
+    workflow_status,
+)
+from app.workflow_defs import WorkflowGraph, to_definition
+
+
+class GraphRun(WorkflowRun):
+    workflow_version: int | None = None
+
+
+def node_prompt(brief: str, outputs: dict[str, str]) -> str:
+    """The brief followed by each dependency's output, in dependency order."""
+    sections = [f"Brief:\n{brief}"]
+    sections.extend(f"Output of {node}:\n{text}" for node, text in outputs.items())
+    return "\n\n".join(sections)
+
+
+async def run_graph(
+    graph: WorkflowGraph,
+    brief: str,
+    *,
+    run_id: UUID,
+    record_event: Callable[[WorkflowStepEvent], None],
+    cancellation: asyncio.Event | None = None,
+    catalog: Catalog | None = None,
+) -> GraphRun:
+    """Run a validated graph; callers check it with ``validation_errors`` first."""
+    catalog = catalog or get_catalog()
+    definition = to_definition(graph)
+    agents = {task.agent for task in definition.tasks}
+    global_provider = registered_agents()[COPYWRITER_ID].provider
+    calls = {
+        task.id: agent_call(
+            catalog.profiles[task.agent],
+            profile_skills(catalog.profiles[task.agent], catalog.skills),
+            global_provider,
+        )
+        for task in definition.tasks
+    }
+    node_agents = {task.id: task.agent for task in definition.tasks}
+
+    def emit(task_id: str, status: str) -> None:
+        record_event(
+            WorkflowStepEvent(
+                run_id=run_id,
+                step=task_id,
+                status=status,
+                timestamp=datetime.now(UTC),
+                reason="provider_error" if status == "failed" else None,
+                skills=[skill.id for skill in calls[task_id].skills]
+                if status == "started"
+                else None,
+            )
+        )
+
+    async def run_node(context: TaskContext) -> str:
+        profile = catalog.profiles[node_agents[context.task_id]]
+        call = calls[context.task_id]
+        if call.provider != OLLAMA_PROVIDER:
+            return f"Sample output from {profile.name} (not AI-generated)."
+        system = f"You are {profile.name}. {profile.role}"
+        try:
+            return await call_ollama(
+                call, system, node_prompt(context.input, dict(context.outputs))
+            )
+        except OllamaError as exc:
+            raise TaskError from exc
+
+    def cancelled() -> bool:
+        return cancellation is not None and cancellation.is_set()
+
+    router = Router({agent: run_node for agent in agents})
+    results = await execute_plan(
+        build_plan(definition, router.agents),
+        router,
+        input=brief,
+        on_status=emit,
+        cancelled=cancelled,
+    )
+    steps = [
+        WorkflowStep(
+            agent=result.task_id,
+            status=result.status,
+            output=result.output,
+            skills=[]
+            if result.status == "skipped"
+            else [skill.id for skill in calls[result.task_id].skills],
+        )
+        for result in results
+    ]
+    return GraphRun(
+        run_id=run_id,
+        provider=run_provider(list(calls.values())),
+        status="cancelled" if cancelled() else workflow_status(steps),
+        steps=steps,
+        workflow_version=graph.version,
+    )

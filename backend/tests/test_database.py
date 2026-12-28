@@ -20,7 +20,7 @@ RUNS = "/workflows/copy-review/runs"
 def test_migrations_create_the_schema_the_models_describe():
     with main.database().connect() as connection:
         context = MigrationContext.configure(connection)
-        assert context.get_current_revision() == "0004"
+        assert context.get_current_revision() == "0005"
         assert compare_metadata(context, metadata) == []
 
 
@@ -102,7 +102,7 @@ def test_upgrading_a_0001_database_keeps_its_runs_and_events(tmp_path):
 
     with engine.connect() as connection:
         context = MigrationContext.configure(connection)
-        assert context.get_current_revision() == "0004"
+        assert context.get_current_revision() == "0005"
         assert compare_metadata(context, metadata) == []
     run = storage.get_run(engine, "0b0e9f3a-1111-4222-8333-944455556666")
     assert run.status == "completed"
@@ -176,4 +176,61 @@ def test_client_migration_keeps_runs_and_events_both_ways(tmp_path):
             for row in connection.execute(text("PRAGMA table_info(workflow_runs)"))
         ]
         assert "client_id" not in columns
+    engine.dispose()
+
+
+def test_workflow_version_migration_keeps_runs_and_events_both_ways(tmp_path):
+    from alembic import command
+    from alembic.config import Config
+
+    from app.database import ALEMBIC_DIR, create_database_engine
+
+    run_id = "0b0e9f3a-1111-4222-8333-944455557777"
+    engine = create_database_engine(tmp_path / "version.db")
+    config = Config()
+    config.set_main_option("script_location", str(ALEMBIC_DIR))
+
+    def counts(connection):
+        return tuple(
+            connection.execute(text(f"SELECT count(*) FROM {table}")).scalar()
+            for table in ("workflow_runs", "workflow_events")
+        )
+
+    def columns(connection):
+        return [
+            row[1]
+            for row in connection.execute(text("PRAGMA table_info(workflow_runs)"))
+        ]
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0004")
+        connection.execute(
+            text(
+                "INSERT INTO workflow_runs (run_id, workflow_id, brief, status, "
+                f"created_at) VALUES ('{run_id}', 'copy-review', 'Brief', "
+                "'completed', '2026-12-24 10:00:00')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO workflow_events (run_id, sequence, step, status, "
+                f"timestamp) VALUES ('{run_id}', 1, 'copywriter', 'started', "
+                "'2026-12-24T10:00:00+00:00')"
+            )
+        )
+
+        command.upgrade(config, "0005")
+        assert counts(connection) == (1, 1)
+        assert "workflow_version" in columns(connection)
+        assert (
+            connection.execute(
+                text("SELECT workflow_version FROM workflow_runs")
+            ).scalar()
+            is None
+        )
+
+        command.downgrade(config, "0004")
+        assert counts(connection) == (1, 1)
+        assert "workflow_version" not in columns(connection)
     engine.dispose()

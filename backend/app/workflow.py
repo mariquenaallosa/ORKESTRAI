@@ -1,10 +1,10 @@
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 
 from app.agents import registered_agents
 from app.catalog import Catalog, get_catalog
@@ -15,12 +15,13 @@ from app.orchestrator.plan import TaskContext, TaskError, TaskSpec, WorkflowDefi
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
 from app.profiles import AgentProfile, profile_skills
-from app.skills import Skill
+from app.skills import SKILL_NAME_PATTERN, Skill
 from app.tools import DenialReason, TextStatsOutput, ToolDenied, ToolFailed, invoke_tool
 
-# The task a step or event belongs to. Copy-review tasks are named after
-# their agents; create-reel tasks are both run by the video producer.
-StepAgent = Literal["copywriter", "reviewer", "render", "verify"]
+# The task a step or event belongs to: copywriter and reviewer in
+# copy-review, render and verify in create-reel, or a node id in a saved
+# workflow graph. "workflow" is kept for run-level events.
+StepAgent = Annotated[str, StringConstraints(pattern=SKILL_NAME_PATTERN, max_length=40)]
 StepStatus = Literal["completed", "failed", "skipped", "cancelled"]
 RunStatus = Literal["completed", "failed", "cancelled"]
 ToolEventStatus = Literal["tool_completed", "tool_denied", "tool_failed"]
@@ -47,7 +48,7 @@ class WorkflowStep(BaseModel):
 
 class WorkflowStepEvent(BaseModel):
     run_id: UUID
-    step: StepAgent | Literal["workflow"]
+    step: StepAgent
     status: StepStatus | Literal["started", "progress"] | ToolEventStatus
     timestamp: datetime
     reason: FailureReason | DenialReason | None = None

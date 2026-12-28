@@ -20,6 +20,8 @@ from app.workflow import COPY_REVIEW
 WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "config" / "workflows"
 HISTORY_DIR = "history"
 MAX_NODES = 50
+# Run-level events use this step name, so no node may take it.
+RUN_STEP = "workflow"
 # Built-in workflows keep their own endpoints, so their ids are reserved.
 RESERVED_IDS = frozenset({COPY_REVIEW.id, CREATE_REEL.id, "validate", HISTORY_DIR})
 _lock = threading.Lock()
@@ -135,6 +137,8 @@ def validation_errors(graph: WorkflowGraph) -> list[str]:
     if len(graph.nodes) > MAX_NODES:
         errors.append(f"The workflow has more than {MAX_NODES} nodes.")
     node_ids = [node.id for node in graph.nodes]
+    if RUN_STEP in node_ids:
+        errors.append(f"Node id '{RUN_STEP}' is reserved.")
     for node_id in sorted({i for i in node_ids if node_ids.count(i) > 1}):
         errors.append(f"Node id '{node_id}' is repeated.")
     profiles = get_catalog().profiles
