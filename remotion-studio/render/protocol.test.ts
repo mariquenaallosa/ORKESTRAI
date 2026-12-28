@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  InvalidRequest,
+  ProgressThrottle,
+  TITLE_MAX_LENGTH,
+  formatEvent,
+  parseRequest,
+} from './protocol.ts'
+
+const valid = {
+  composition: 'AldiscoReel',
+  output: '/tmp/out/reel.mp4',
+  props: { title: '  Aldisco  ', subtitle: 'Vinyl culture' },
+}
+
+test('parseRequest accepts a valid request and trims the text', () => {
+  assert.deepEqual(parseRequest(JSON.stringify(valid)), {
+    ...valid,
+    props: { title: 'Aldisco', subtitle: 'Vinyl culture' },
+  })
+})
+
+test('parseRequest rejects invalid requests', () => {
+  const cases: [unknown, RegExp][] = [
+    ['not json', /not valid JSON/],
+    [[], /JSON object/],
+    [{ ...valid, extra: 1 }, /Unknown fields: extra/],
+    [{ ...valid, composition: 'Other' }, /Unknown composition/],
+    [{ ...valid, output: 'relative/reel.mp4' }, /absolute path/],
+    [{ ...valid, output: '/tmp/reel.mov' }, /\.mp4/],
+    [{ ...valid, props: { ...valid.props, color: 'red' } }, /Unknown props: color/],
+    [{ ...valid, props: { ...valid.props, title: ' ' } }, /title must have/],
+    [
+      { ...valid, props: { ...valid.props, title: 'x'.repeat(TITLE_MAX_LENGTH + 1) } },
+      /title must have/,
+    ],
+    [{ ...valid, props: { title: 'A', subtitle: 3 } }, /subtitle must be a string/],
+  ]
+  for (const [input, message] of cases) {
+    const raw = typeof input === 'string' ? input : JSON.stringify(input)
+    assert.throws(() => parseRequest(raw), (error: unknown) => {
+      assert.ok(error instanceof InvalidRequest)
+      assert.match(error.message, message)
+      return true
+    })
+  }
+})
+
+test('ProgressThrottle emits once per whole percentage', () => {
+  const throttle = new ProgressThrottle()
+  const emitted = [0, 0.004, 0.01, 0.015, 0.5, 0.49, 1].filter((value) =>
+    throttle.shouldEmit(value),
+  )
+  assert.deepEqual(emitted, [0, 0.01, 0.5, 1])
+})
+
+test('formatEvent writes one JSON line', () => {
+  assert.equal(
+    formatEvent({ type: 'completed', output: '/tmp/reel.mp4' }),
+    '{"type":"completed","output":"/tmp/reel.mp4"}\n',
+  )
+})
