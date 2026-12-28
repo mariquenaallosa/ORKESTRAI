@@ -364,11 +364,31 @@ lists and uploads assets.
 
 ## Render a reel
 
-The create-reel workflow renders a 15-second 1080×1920 reel at 30 fps for a
-client with [Remotion](https://www.remotion.dev), then checks it with FFprobe
-and saves a thumbnail with FFmpeg. The reel uses the title and subtitle you
-enter, and the colors and first slogan of the client's profile. It has no logo
-and no music.
+The create-reel workflow renders client videos with
+[Remotion](https://www.remotion.dev), checks each one with FFprobe, and saves a
+thumbnail with FFmpeg. Every video uses the colors of the client's profile.
+
+- **Templates**: `BrandReel` (spinning record, title, subtitle, and the
+  client's first slogan), `TitleCard` (title and text), and `LowerThird` (name
+  and role over the brand background).
+- **Formats**: `9x16` (1080×1920), `4x5` (1080×1350), `1x1` (1080×1080), and
+  `16x9` (1920×1080), at 24, 25, or 30 fps, from 5 to 60 seconds. The default
+  is one 15-second 1080×1920 video at 30 fps.
+- **Logo**: a file from the client's `assets/logos/`, faded and scaled in. The
+  image itself is not changed.
+- **Captions**: timed lines, typed or read from an `.srt` file, burned into
+  the video.
+- **Music**: a track from the client's `assets/audio/`, with volume and fade.
+  It requires the confirmation `"Tengo los derechos de uso de este audio"`,
+  which is saved with the run. The track is normalized to -14 LUFS into a new
+  file first, and verification fails if the video has no audio stream.
+- **Several formats per run**: they render one after another, and a failed
+  format does not stop the others.
+- **Campaign**: an optional name that groups productions on the Creative page.
+- **Preview**: one frame as PNG, without rendering the video.
+
+Selected logos and tracks are copied to a temporary folder for each render and
+the client's original files are only read.
 
 Requirements:
 
@@ -389,22 +409,58 @@ Requirements:
   companies need a [company license](https://www.remotion.dev/license). The
   render passes no license key, so Remotion sends no usage data.
 
-From the **Creative** page, choose a client, enter a title and an optional
-subtitle, and select **Render reel**. The bar shows the progress Remotion reports. When the render
-finishes, the page shows the video, its thumbnail, and its technical data.
+From the **Creative** page, choose a client, a template, the formats, and the
+optional logo, music, captions, and campaign, then select **Preview** or
+**Render reel**. The bar shows the progress Remotion reports. When the render
+finishes, the page shows each format's video, thumbnail, and technical data.
+The **Productions** list shows the client's finished runs by campaign.
 
-Each run writes `reel.mp4` and `thumbnail.jpg` to
-`backend/data/productions/<client_id>/<run_id>/`. Only one render runs at a
-time; another request returns `409`. A render that takes more than 10 minutes is stopped.
+A run with one format writes `reel.mp4` and `thumbnail.jpg` to
+`backend/data/productions/<client_id>/<run_id>/`, with steps `render` and
+`verify`. A run with several formats writes `reel-<format>.mp4` and
+`thumbnail-<format>.jpg`, with steps `render-<format>` and `verify-<format>`.
+Music adds `music.wav`, the normalized track. Only one render or preview runs
+at a time; another request returns `409`. A render that takes more than 10
+minutes is stopped.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /workflows/create-reel/runs/background` | Start a render with `{"client_id": "...", "title": "...", "subtitle": "..."}`. Returns `202` and the `run_id`, or `404` for an unknown client. |
-| `GET /workflows/create-reel/runs?client_id={id}` | List one client's finished reel runs. The `client_id` is required. |
+| `GET /creative/templates` | List the templates, formats, frame rates, and duration limits. |
+| `POST /creative/captions/parse` | Read an uploaded `.srt` file (UTF-8, up to 100 KB) into captions, or return `422` naming the caption that is wrong. |
+| `POST /creative/preview` | Render one frame as PNG with `{"brief": {...}, "format": "1x1", "seconds": 3}`. `format` defaults to the brief's first format. Returns `502` when the frame cannot be rendered. |
+| `POST /workflows/create-reel/runs/background` | Start a render. Only `client_id` and `title` are required; see the brief below. Returns `202` and the `run_id`, `404` for an unknown client, or `422` for an invalid brief or a logo or track the client does not have. |
+| `GET /workflows/create-reel/runs?client_id={id}` | List one client's finished reel runs with their title, campaign, and formats. The `client_id` is required. |
 | `GET /workflows/create-reel/runs/{run_id}` | Read a finished run. Returns `404` while it is running. |
 | `GET /workflows/create-reel/runs/{run_id}/events` and `.../events/stream` | Read or stream the run's events, including `progress` events with a value from 0 to 1. |
 | `POST /workflows/create-reel/runs/{run_id}/cancel` | Stop the render. The run ends as `cancelled` and no partial video is kept. |
-| `GET /workflows/create-reel/runs/{run_id}/files/{name}?client_id={id}` | Download `reel.mp4` or `thumbnail.jpg` once the run has finished. Any other name, or another client's id, returns `404`. |
+| `GET /workflows/create-reel/runs/{run_id}/files/{name}?client_id={id}` | Download a video or thumbnail once the run has finished. Any other name, or another client's id, returns `404`. |
+
+A full brief:
+
+```json
+{
+  "client_id": "aldisco",
+  "title": "Summer Session",
+  "subtitle": "Vinyl culture",
+  "template": "BrandReel",
+  "formats": ["9x16", "1x1"],
+  "fps": 30,
+  "duration_seconds": 15,
+  "campaign": "Summer",
+  "logo": "logo.png",
+  "captions": [{"start": 0.5, "end": 3, "text": "First line"}],
+  "music": {
+    "file": "track.mp3",
+    "volume": 0.8,
+    "fade_seconds": 1,
+    "rights_confirmation": "Tengo los derechos de uso de este audio"
+  }
+}
+```
+
+`TitleCard` uses `text` (up to 200 characters) and `LowerThird` uses `name`
+(required) and `role`. Captions must not overlap and must end within the video;
+at most 200 are allowed, with up to 120 characters each.
 
 To work on the composition, run `npm run studio` in `remotion-studio/`. To
 render without the backend, pipe a request to the adapter:
@@ -412,6 +468,11 @@ render without the backend, pipe a request to the adapter:
 ```sh
 echo '{"composition":"BrandReel","output":"'"$PWD"'/out/reel.mp4","props":{"title":"Aldisco","subtitle":"","slogan":"Lo viejo sí funciona.","colors":{"background":"#10141D","surface":"#1A2230","primary":"#8798FF","accent":"#61DAFB","text":"#E8EDF5","muted":"#94A3B8"}}}' | npm run --silent render
 ```
+
+The request also takes `format`, `fps`, `durationSeconds`, and a `publicDir`
+folder for the `logo` and `music` files named in `props`, plus `captions`. With
+`"mode": "still"`, a `.png` output, and a `frame` number, it renders one frame
+instead of the video.
 
 The adapter writes one JSON event per line and exits with `0` when the video is
 ready, `1` when the render fails, `2` for an invalid request, and `3` when it is

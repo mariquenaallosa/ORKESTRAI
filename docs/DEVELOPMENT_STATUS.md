@@ -195,3 +195,22 @@ states. Copy-review and create-reel appear as read-only graphs. See
 Not included yet: condition, approval, parallel, wait, subworkflow, and tool
 nodes; running nodes in parallel; retries; templates; import and export;
 loops; tools and client context in saved graphs; deleting workflows.
+
+## Phase 11: Advanced creative production
+
+The create-reel workflow gains the `TitleCard` and `LowerThird` templates
+next to `BrandReel`, four formats (1080×1920, 1080×1350, 1080×1080,
+1920×1080), and a configurable duration and frame rate. A client logo can be
+faded in over any template, captions can be typed or read from an `.srt` file
+and are burned in, and a music track from the client's assets can play with
+volume and fade once the user confirms "Tengo los derechos de uso de este
+audio". The new `normalize_audio` tool writes a -14 LUFS copy of the track,
+and verification checks the audio stream. One run can render several formats
+in sequence, and an optional campaign groups productions on the Creative page.
+`POST /creative/preview` renders one frame as PNG without making the video.
+No migration was needed: the new choices live in the stored brief. See
+[ADR 0008](adr/0008-creative-production.md).
+
+Not included yet: speech-to-text captions (Faster-Whisper), importing or
+cutting video, transitions, music visualizers, codec and bitrate controls, and
+an in-browser player.
