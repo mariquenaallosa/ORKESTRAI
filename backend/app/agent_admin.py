@@ -23,6 +23,7 @@ from app.tools import TOOLS
 from app.workflow import COPY_REVIEW
 
 HISTORY_DIR = "history"
+CONFIG_FILE_MODE = 0o644
 WORKFLOWS = (COPY_REVIEW, CREATE_REEL)
 # Saves read the current version, archive it and write the next one, so
 # they run one at a time.
@@ -97,6 +98,9 @@ def write_config_file(path: Path, text: str, *, exclusive: bool) -> None:
     # place, which fails when the target already exists.
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
+        # mkstemp makes the file private; config files are readable like the
+        # tracked ones.
+        os.fchmod(handle, CONFIG_FILE_MODE)
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             file.write(text)
         if exclusive:
@@ -151,12 +155,16 @@ def update_agent(agent_id: str, profile: AgentProfile) -> AgentProfile:
             raise AgentConflict("The agent changed since it was loaded. Reload it.")
         path = _profile_path(agent_id)
         archive = _history_dir(agent_id) / f"v{current.version}.yaml"
+        text = path.read_text(encoding="utf-8")
         try:
-            write_config_file(archive, path.read_text(encoding="utf-8"), exclusive=True)
+            write_config_file(archive, text, exclusive=True)
         except FileExistsError as exc:
-            raise ProfileError(
-                f"Version {current.version} is already archived."
-            ) from exc
+            # A save that failed after archiving left this exact copy, so
+            # it can be kept. Any other archived text is never replaced.
+            if archive.is_symlink() or archive.read_text(encoding="utf-8") != text:
+                raise ProfileError(
+                    f"Version {current.version} is already archived."
+                ) from exc
         saved = profile.model_copy(update={"version": current.version + 1})
         write_config_file(path, _dump(saved), exclusive=False)
         catalog.clear_catalog()

@@ -16,8 +16,11 @@ provider at first and a model per agent.
 - Keep one YAML file per agent in `backend/config/agents/`. New fields are
   optional with defaults, so existing files stay valid and remain easy to
   review in git.
-- Each save writes the file atomically and first archives the previous file,
-  unchanged, as `history/<id>/v<N>.yaml` with exclusive creation. The client
+- Each save first archives the previous file, unchanged, as
+  `history/<id>/v<N>.yaml` with exclusive creation, then replaces the profile
+  atomically. The two steps are not one transaction: if the second fails, a
+  retry keeps the identical archive and saves again. Files are written with
+  mode 0644, like the tracked ones. The client
   sends the version it edited; a different saved version returns `409`, so two
   editors cannot silently overwrite each other. Saves run one at a time in the
   process.

@@ -362,3 +362,39 @@ def reviewer_edit(**fields):
         "version": 1,
         **fields,
     }
+
+
+def test_a_save_that_failed_after_archiving_can_be_retried(profiles_dir, monkeypatch):
+    def fail(*_args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(main.agent_admin.os, "replace", fail)
+        with pytest.raises(OSError):
+            call("PUT", "/agent-profiles/copywriter", copywriter_edit(model="m1"))
+    retried = call("PUT", "/agent-profiles/copywriter", copywriter_edit(model="m1"))
+
+    assert retried.status_code == 200
+    assert retried.json()["version"] == 2
+    history = profiles_dir / "history" / "copywriter"
+    assert (history / "v1.yaml").read_text() == REPO_COPYWRITER
+
+
+def test_saved_files_are_readable_like_the_originals(profiles_dir):
+    call("POST", "/agent-profiles", new_agent())
+    call("PUT", "/agent-profiles/copywriter", copywriter_edit(model="m1"))
+
+    for path in (
+        profiles_dir / "researcher.yaml",
+        profiles_dir / "copywriter.yaml",
+        profiles_dir / "history" / "copywriter" / "v1.yaml",
+    ):
+        assert path.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize("field", ["name", "role"])
+def test_rejects_overlong_names_and_roles(profiles_dir, field):
+    response = call("POST", "/agent-profiles", new_agent(**{field: "x" * 501}))
+
+    assert response.status_code == 422
+    assert not (profiles_dir / "researcher.yaml").exists()

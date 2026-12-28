@@ -21,7 +21,7 @@ Master plan "FASE 9 — Administración de agentes" (verbatim): "Crear agentes d
 - [x] T2 S3 — per-agent provider/model/instructions in copy-review (inline) — 9fba20a (RED observed: provider 'simulated' != 'mixed', model not applied)
 - [x] T3 S4 — teams store + API (inline) — 979beef
 - [x] T4 S5 — Agents page (inline) — 9c59898
-- [ ] T5 S6,S7 — docs (README, DEVELOPMENT_STATUS, ADR 0006), full checks, independent verifier (inline + verifier)
+- [x] T5 S6,S7 — docs (README, DEVELOPMENT_STATUS, ADR 0006), full checks, independent verifier (inline + verifier) — 49c9a06, fixes in the next commit
 
 Route evidence: one coherent feature with dependent units (frontend depends on API), no writer trigger; parent writes inline.
 
@@ -30,3 +30,4 @@ Route evidence: one coherent feature with dependent units (frontend depends on A
 - L1 (2026-12-28) User approved the Phase 9 proposal: "Si".
 - L2 T1–T4 done. Checks: backend 182 passed, ruff clean; frontend lint/typecheck/28 tests/build; remotion-studio typecheck + 4 tests. T1 tests were written after the code (no RED observed); T2 RED observed first.
 - L3 Decisions: optimistic version check on PUT (409 on stale version); symlinked profile files now refused at load (hardening); run provider "mixed" when steps differ; retries stored, not applied; single-agent copywriter endpoint keeps the default model.
+- L4 Independent verifier (sonnet): S1–S7 PASS, no blockers, 71 probes. Advisories fixed: retry after a failed save no longer wedged by an identical archive; config files written 0644; name/role max 500 chars (RED observed for all three). Left as advisories: hard-link requirement for exclusive writes; teams may list a disabled agent. Backend 186 passed, ruff clean; verifier probes 71/71.

@@ -6,7 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from app.skills import SKILL_NAME_PATTERN, Skill, SkillRegistry
 
-NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+NonEmpty = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+]
 AgentId = Annotated[str, StringConstraints(pattern=SKILL_NAME_PATTERN, max_length=40)]
 # Model names such as "llama3.2:3b" or "library/qwen2.5:7b". The model is
 # only passed to the selected provider; it is never used to build a path.
