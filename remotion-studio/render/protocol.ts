@@ -63,6 +63,10 @@ export type Overlay = {
 type TemplateProps<Text> = Text & Overlay & { colors: BrandColors }
 
 export type RenderRequest = {
+  /** A video, or a PNG of one frame for previews. */
+  mode: 'video' | 'still'
+  /** The frame a still shows; null for videos. */
+  frame: number | null
   output: string
   /** A folder with the files the props name, copied into the bundle. */
   publicDir: string | null
@@ -272,6 +276,19 @@ function parseCaptions(value: unknown, durationSeconds: number): Caption[] {
   })
 }
 
+function parseFrame(value: unknown, mode: 'video' | 'still', totalFrames: number): number | null {
+  if (mode === 'video') {
+    if (value !== undefined && value !== null) {
+      throw new InvalidRequest('frame is only for still previews.')
+    }
+    return null
+  }
+  if (!Number.isInteger(value) || (value as number) < 0 || (value as number) >= totalFrames) {
+    throw new InvalidRequest(`frame must be a whole number from 0 to ${totalFrames - 1}.`)
+  }
+  return value as number
+}
+
 function parsePublicDir(value: unknown): string | null {
   if (value === undefined || value === null) {
     return null
@@ -295,7 +312,17 @@ export function parseRequest(raw: string): RenderRequest {
   }
   rejectUnknown(
     data,
-    ['composition', 'output', 'publicDir', 'format', 'fps', 'durationSeconds', 'props'],
+    [
+      'mode',
+      'frame',
+      'composition',
+      'output',
+      'publicDir',
+      'format',
+      'fps',
+      'durationSeconds',
+      'props',
+    ],
     'fields',
   )
   const { composition, output, props } = data
@@ -303,19 +330,33 @@ export function parseRequest(raw: string): RenderRequest {
     throw new InvalidRequest('Unknown composition.')
   }
   const template = composition as CompositionId
-  if (typeof output !== 'string' || !isAbsolute(output) || !output.endsWith('.mp4')) {
-    throw new InvalidRequest('output must be an absolute path to an .mp4 file.')
+  const mode = data.mode ?? 'video'
+  if (mode !== 'video' && mode !== 'still') {
+    throw new InvalidRequest('mode must be video or still.')
+  }
+  const extension = mode === 'video' ? '.mp4' : '.png'
+  if (typeof output !== 'string' || !isAbsolute(output) || !output.endsWith(extension)) {
+    throw new InvalidRequest(
+      `output must be an absolute path to ${mode === 'video' ? 'an' : 'a'} ${extension} file.`,
+    )
   }
   const format = parseFormat(data.format)
   const fps = parseFps(data.fps)
   const durationSeconds = parseDuration(data.durationSeconds)
+  const frame = parseFrame(data.frame, mode, durationSeconds * fps)
   const publicDir = parsePublicDir(data.publicDir)
   if (!isRecord(props)) {
     throw new InvalidRequest('props must be an object.')
   }
-  rejectUnknown(props, [...TEMPLATE_FIELDS[template], 'colors', 'logo', 'captions', 'music'], 'props')
+  rejectUnknown(
+    props,
+    [...TEMPLATE_FIELDS[template], 'colors', 'logo', 'captions', 'music'],
+    'props',
+  )
   const text = TEMPLATE_TEXT[template](props)
   return {
+    mode,
+    frame,
     composition: template,
     output,
     publicDir,

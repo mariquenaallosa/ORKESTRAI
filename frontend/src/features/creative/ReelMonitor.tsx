@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { useFollowRun } from '@/features/control/useFollowRun'
 import { latestProgress } from '@/features/creative/progress'
+import { productionFiles, runFormats } from '@/features/creative/productions'
 import { cancelReelRun, reelFileUrl, type WorkflowRun } from '@/lib/api'
 
 function RenderProgress({ progress }: { progress: number | null }) {
@@ -36,8 +37,7 @@ function RenderProgress({ progress }: { progress: number | null }) {
 }
 
 function ReelResult({ run, clientId }: { run: WorkflowRun; clientId: string }) {
-  const verify = run.steps.find((step) => step.agent === 'verify')
-  const probe = verify?.tools.find((use) => use.tool === 'probe_media')?.output
+  const formats = runFormats(run)
   return (
     <section aria-label="Result" className="flex flex-col gap-4">
       <ul className="flex flex-wrap gap-4 text-sm">
@@ -47,44 +47,55 @@ function ReelResult({ run, clientId }: { run: WorkflowRun; clientId: string }) {
           </li>
         ))}
       </ul>
-      {run.status === 'completed' && (
-        <div className="flex flex-wrap items-start gap-6">
-          <video
-            controls
-            src={reelFileUrl(run.run_id, clientId, 'reel.mp4')}
-            className="w-72 rounded-md bg-black"
-            aria-label="Rendered reel"
-          />
-          <div className="flex flex-col gap-3">
-            <img
-              src={reelFileUrl(run.run_id, clientId, 'thumbnail.jpg')}
-              alt="Reel thumbnail"
-              className="w-28 rounded-md"
-            />
-            {probe && (
-              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-                <dt className="text-muted-foreground">Resolution</dt>
-                <dd>
-                  {probe.width}×{probe.height}
-                </dd>
-                <dt className="text-muted-foreground">Frame rate</dt>
-                <dd>{probe.fps} fps</dd>
-                <dt className="text-muted-foreground">Duration</dt>
-                <dd>{probe.duration_seconds} s</dd>
-                <dt className="text-muted-foreground">Codec</dt>
-                <dd>{probe.codec}</dd>
-              </dl>
-            )}
-            <a
-              href={reelFileUrl(run.run_id, clientId, 'reel.mp4')}
-              download
-              className="text-sm underline underline-offset-4"
-            >
-              Download MP4
-            </a>
-          </div>
-        </div>
-      )}
+      <div className="flex flex-wrap items-start gap-6">
+        {productionFiles(formats).map((files) => {
+          const verifyStep = files.format === null ? 'verify' : `verify-${files.format}`
+          const verify = run.steps.find((step) => step.agent === verifyStep)
+          if (verify?.status !== 'completed') {
+            return null
+          }
+          const probe = verify.tools.find((use) => use.tool === 'probe_media')?.output
+          const label = files.format ?? 'reel'
+          return (
+            <div key={files.video} className="flex flex-col gap-3">
+              <video
+                controls
+                src={reelFileUrl(run.run_id, clientId, files.video)}
+                className="max-h-96 w-72 rounded-md bg-black object-contain"
+                aria-label={files.format === null ? 'Rendered reel' : `Rendered ${label}`}
+              />
+              <img
+                src={reelFileUrl(run.run_id, clientId, files.thumbnail)}
+                alt={files.format === null ? 'Reel thumbnail' : `Thumbnail ${label}`}
+                className="w-28 rounded-md"
+              />
+              {probe && (
+                <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                  <dt className="text-muted-foreground">Resolution</dt>
+                  <dd>
+                    {probe.width}×{probe.height}
+                  </dd>
+                  <dt className="text-muted-foreground">Frame rate</dt>
+                  <dd>{probe.fps} fps</dd>
+                  <dt className="text-muted-foreground">Duration</dt>
+                  <dd>{probe.duration_seconds} s</dd>
+                  <dt className="text-muted-foreground">Codec</dt>
+                  <dd>{probe.codec}</dd>
+                  <dt className="text-muted-foreground">Audio</dt>
+                  <dd>{probe.audio_codec ?? 'none'}</dd>
+                </dl>
+              )}
+              <a
+                href={reelFileUrl(run.run_id, clientId, files.video)}
+                download
+                className="text-sm underline underline-offset-4"
+              >
+                Download MP4
+              </a>
+            </div>
+          )
+        })}
+      </div>
     </section>
   )
 }
@@ -142,7 +153,7 @@ export function ReelMonitor({ runId, clientId }: { runId: string; clientId: stri
             <ol className="flex flex-col gap-1 text-sm">
               {milestones.map((event, index) => (
                 <li key={index} className="flex items-center gap-3">
-                  <span className="w-16 font-medium">{event.step}</span>
+                  <span className="w-28 font-medium">{event.step}</span>
                   <RunStatusBadge status={event.status} />
                   {event.tool && <code className="text-xs">{event.tool}</code>}
                   {event.reason && (

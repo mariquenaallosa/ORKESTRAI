@@ -69,6 +69,9 @@ for progress in (0, 0.5, 1):
             "totalFrames": 450,
         }
     )
-if title != "no-file":
+if request.get("mode") == "still":
+    with open(request["output"], "xb") as still:
+        still.write(b"\x89PNG\r\n\x1a\nfake frame")
+elif title != "no-file":
     shutil.copyfile(os.environ["FAKE_REEL_SOURCE"], request["output"])
 emit({"type": "completed", "output": request["output"]})

@@ -1,5 +1,5 @@
 /**
- * Render one composition to MP4.
+ * Render one composition to MP4, or one frame of it to PNG for a preview.
  *
  * Reads a JSON request on stdin and writes JSON Lines events on stdout. Logs
  * from Remotion go to stderr so they never mix with the events. SIGTERM or
@@ -14,6 +14,7 @@ import {
   ensureBrowser,
   makeCancelSignal,
   renderMedia,
+  renderStill,
   selectComposition,
 } from '@remotion/renderer'
 
@@ -95,6 +96,21 @@ async function main(): Promise<number> {
 
     emit({ type: 'stage', stage: 'rendering' })
     await mkdir(dirname(request.output), { recursive: true })
+    if (request.mode === 'still') {
+      await renderStill({
+        composition,
+        serveUrl,
+        output: request.output,
+        frame: request.frame ?? 0,
+        imageFormat: 'png',
+        inputProps,
+        overwrite: false,
+        cancelSignal,
+        logLevel: 'error',
+      })
+      emit({ type: 'completed', output: request.output })
+      return EXIT_OK
+    }
     const throttle = new ProgressThrottle()
     // No licenseKey is passed: Remotion then sends no usage event over the
     // network and only logs a warning, which logLevel "error" hides.

@@ -119,12 +119,13 @@ export function BrandReel({
           {slogan}
         </p>
       </AbsoluteFill>
-      {/* Captions go between the record and the title, clear of the slogan. */}
+      {/* The logo stays above the record, and captions between it and the title. */}
       <Overlay
         logo={logo}
         captions={captions}
         music={music}
         colors={colors}
+        logoScale={scale}
         captionsTop={(260 + 720 + 30) * scale}
       />
     </AbsoluteFill>

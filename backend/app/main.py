@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import tempfile
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
@@ -46,10 +47,11 @@ from app.reel import (
     MEDIA_FILES,
     ReelRunSummary,
     brief_assets,
+    client_brand,
     reel_summary,
     run_create_reel,
 )
-from app.render import ReelBrief
+from app.render import PreviewRequest, ReelBrief, RenderError, render_still
 from app.skills import SKILL_NAME_PATTERN, Skill, SkillIssue
 from app.tools import TOOLS
 from app.workflow import (
@@ -651,6 +653,50 @@ def event_stream(
 
 
 # --- create-reel -------------------------------------------------------------
+
+
+@app.post(
+    "/creative/preview",
+    response_class=Response,
+    responses={
+        200: {"content": {"image/png": {}}},
+        **CLIENT_NOT_FOUND,
+        409: {"description": "A render is already running"},
+        422: {"description": "Invalid brief or missing asset"},
+        502: {"description": "The preview could not be rendered"},
+    },
+)
+async def preview_frame(request: PreviewRequest) -> Response:
+    brief = request.brief
+    client = client_or_404(brief.client_id)
+    try:
+        public_files = brief_assets(brief)
+    except clients.AssetRejected as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # A preview runs the same browser as a render, so it takes the same slot.
+    if len(_active_renders) >= MAX_CONCURRENT_RENDERS:
+        raise HTTPException(status_code=409, detail="A render is already running.")
+    preview_id = uuid4()
+    _active_renders.add(preview_id)
+    try:
+        with tempfile.TemporaryDirectory(prefix="orkestrai-preview-") as folder:
+            output = Path(folder) / "preview.png"
+            await render_still(
+                brief,
+                client_brand(client),
+                output,
+                format_id=request.format_id,
+                frame=request.frame,
+                public_files=public_files,
+            )
+            content = output.read_bytes()
+    except RenderError as exc:
+        raise HTTPException(
+            status_code=502, detail="The preview could not be rendered."
+        ) from exc
+    finally:
+        _active_renders.discard(preview_id)
+    return Response(content=content, media_type="image/png")
 
 
 @app.get("/creative/templates")

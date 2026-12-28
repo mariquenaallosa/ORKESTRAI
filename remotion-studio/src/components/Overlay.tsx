@@ -19,6 +19,8 @@ type OverlayProps = {
   colors: BrandColors
   /** Where the logo sits; templates keep it clear of their own content. */
   logoPosition?: 'top' | 'top-right'
+  /** Logo size relative to its 1080 px design; the frame's short side by default. */
+  logoScale?: number
   /** Distance from the top for captions, in pixels; they sit at the bottom otherwise. */
   captionsTop?: number
 }
@@ -30,12 +32,13 @@ export function Overlay({
   music = null,
   colors,
   logoPosition = 'top',
+  logoScale,
   captionsTop,
 }: OverlayProps) {
   return (
     <>
       {music ? <Soundtrack music={music} /> : null}
-      {logo ? <Logo file={logo} position={logoPosition} /> : null}
+      {logo ? <Logo file={logo} position={logoPosition} scale={logoScale} /> : null}
       {captions.length > 0 ? (
         <Captions captions={captions} colors={colors} top={captionsTop} />
       ) : null}
@@ -59,10 +62,19 @@ function Soundtrack({ music }: { music: Music }) {
 }
 
 /** Fades and scales the logo in. The image itself is shown unaltered. */
-function Logo({ file, position }: { file: string; position: 'top' | 'top-right' }) {
+function Logo({
+  file,
+  position,
+  scale: requestedScale,
+}: {
+  file: string
+  position: 'top' | 'top-right'
+  scale?: number
+}) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
-  const scale = useShortSideScale()
+  const shortSide = useShortSideScale()
+  const scale = requestedScale ?? shortSide
   const appear = spring({ frame: frame - 5, fps, config: { damping: 200 } })
   const fadeOut = interpolate(frame, [durationInFrames - 15, durationInFrames], [1, 0], {
     extrapolateLeft: 'clamp',

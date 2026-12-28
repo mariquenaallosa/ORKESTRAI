@@ -12,7 +12,7 @@ import os
 import shutil
 import signal
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -44,6 +44,7 @@ RENDER_SCRIPT = STUDIO_DIR / "render" / "render.ts"
 # Tests replace this with a stand-in that speaks the same protocol.
 RENDER_COMMAND: tuple[str, ...] | None = None
 RENDER_TIMEOUT_SECONDS = 600
+PREVIEW_TIMEOUT_SECONDS = 120
 # How long a stopped render may take to exit before it is killed.
 RENDER_STOP_GRACE_SECONDS = 10
 EXIT_OK = 0
@@ -185,16 +186,54 @@ def render_request(
     output: Path,
     format_id: FormatId,
     public_dir: Path | None = None,
+    *,
+    still_frame: int | None = None,
 ) -> dict:
+    """The adapter request: a video, or one PNG frame when `still_frame` is set."""
+    props = template_props(brief, brand)
+    still = {}
+    if still_frame is not None:
+        still = {"mode": "still", "frame": still_frame}
+        # A still has no sound.
+        props.pop("music", None)
     return {
+        **still,
         "composition": brief.template,
         "output": str(output),
         **({"publicDir": str(public_dir)} if public_dir else {}),
         "format": format_id,
         "fps": brief.fps,
         "durationSeconds": brief.duration_seconds,
-        "props": template_props(brief, brand),
+        "props": props,
     }
+
+
+class PreviewRequest(BaseModel):
+    """One frame of a brief, rendered as PNG without making the video."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    brief: ReelBrief
+    # The brief's first format when omitted.
+    format: FormatId | None = None
+    seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 3
+
+    @model_validator(mode="after")
+    def _within_the_video(self) -> "PreviewRequest":
+        if self.seconds >= self.brief.duration_seconds:
+            raise ValueError("The preview time must be within the video.")
+        if self.format is not None and self.format not in self.brief.formats:
+            raise ValueError("Preview one of the brief's formats.")
+        return self
+
+    @property
+    def format_id(self) -> FormatId:
+        return self.format or self.brief.formats[0]
+
+    @property
+    def frame(self) -> int:
+        last = self.brief.duration_seconds * self.brief.fps - 1
+        return min(round(self.seconds * self.brief.fps), last)
 
 
 class RenderProgress(BaseModel):
@@ -273,19 +312,7 @@ async def render_reel(
     if output.exists():
         # Never overwrite an existing file, such as a previous render.
         raise RenderError("failed", "The output file already exists.")
-    if not public_files:
-        await _render(
-            render_request(brief, brand, output, format_id),
-            output,
-            on_progress=on_progress,
-            cancellation=cancellation,
-            timeout=timeout,
-        )
-        return
-    with tempfile.TemporaryDirectory(prefix="orkestrai-public-") as folder:
-        public_dir = Path(folder)
-        for source in public_files:
-            shutil.copyfile(source, public_dir / source.name)
+    with _public_dir(public_files) as public_dir:
         await _render(
             render_request(brief, brand, output, format_id, public_dir),
             output,
@@ -293,6 +320,44 @@ async def render_reel(
             cancellation=cancellation,
             timeout=timeout,
         )
+
+
+async def render_still(
+    brief: ReelBrief,
+    brand: ReelBrand,
+    output: Path,
+    *,
+    format_id: FormatId,
+    frame: int,
+    public_files: Sequence[Path] = (),
+    timeout: float = PREVIEW_TIMEOUT_SECONDS,
+) -> None:
+    """Render one frame of the brief to the PNG `output`. Raises RenderError."""
+    if output.exists():
+        raise RenderError("failed", "The output file already exists.")
+    with _public_dir(public_files) as public_dir:
+        await _render(
+            render_request(
+                brief, brand, output, format_id, public_dir, still_frame=frame
+            ),
+            output,
+            on_progress=lambda _: None,
+            cancellation=None,
+            timeout=timeout,
+        )
+
+
+@contextlib.contextmanager
+def _public_dir(public_files: Sequence[Path]) -> Iterator[Path | None]:
+    """Copy the files to a temporary folder for the render, removed afterwards."""
+    if not public_files:
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix="orkestrai-public-") as folder:
+        public_dir = Path(folder)
+        for source in public_files:
+            shutil.copyfile(source, public_dir / source.name)
+        yield public_dir
 
 
 async def _render(

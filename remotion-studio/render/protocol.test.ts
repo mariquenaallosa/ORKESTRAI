@@ -33,6 +33,8 @@ const valid = {
 test('parseRequest accepts a valid request and trims the text', () => {
   assert.deepEqual(parseRequest(JSON.stringify(valid)), {
     ...valid,
+    mode: 'video',
+    frame: null,
     publicDir: null,
     format: '9x16',
     fps: 30,
@@ -184,6 +186,36 @@ test('parseRequest rejects invalid music', () => {
   ]
   for (const [raw, message] of cases) {
     assert.throws(() => parseRequest(raw), (error: unknown) => {
+      assert.ok(error instanceof InvalidRequest)
+      assert.match(error.message, message)
+      return true
+    })
+  }
+})
+
+test('parseRequest accepts a still preview of one frame', () => {
+  const request = parseRequest(
+    JSON.stringify({ ...valid, mode: 'still', output: '/tmp/out/frame.png', frame: 89 }),
+  )
+  assert.equal(request.mode, 'still')
+  assert.equal(request.frame, 89)
+  const video = parseRequest(JSON.stringify(valid))
+  assert.equal(video.mode, 'video')
+  assert.equal(video.frame, null)
+})
+
+test('parseRequest rejects invalid still previews', () => {
+  const still = { ...valid, mode: 'still', output: '/tmp/out/frame.png', frame: 0 }
+  const cases: [unknown, RegExp][] = [
+    [{ ...valid, mode: 'gif' }, /mode must be video or still/],
+    [{ ...still, output: '/tmp/out/frame.mp4' }, /absolute path to a \.png file/],
+    [{ ...valid, output: '/tmp/out/frame.png' }, /absolute path to an \.mp4 file/],
+    [{ ...still, frame: 450 }, /frame must be a whole number from 0 to 449/],
+    [{ ...still, frame: 1.5 }, /frame must be a whole number/],
+    [{ ...valid, frame: 3 }, /frame is only for still previews/],
+  ]
+  for (const [input, message] of cases) {
+    assert.throws(() => parseRequest(JSON.stringify(input)), (error: unknown) => {
       assert.ok(error instanceof InvalidRequest)
       assert.match(error.message, message)
       return true

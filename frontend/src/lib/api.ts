@@ -63,9 +63,54 @@ export type WorkflowStepEvent = {
   progress?: number
 }
 
-export type ReelBrief = { client_id: string; title: string; subtitle: string }
+export type TemplateId = 'BrandReel' | 'TitleCard' | 'LowerThird'
+export type FormatId = '9x16' | '4x5' | '1x1' | '16x9'
+export type Caption = { start: number; end: number; text: string }
 
-export type ReelFile = 'reel.mp4' | 'thumbnail.jpg'
+/** The confirmation recorded with every run that uses music. */
+export const RIGHTS_CONFIRMATION = 'Tengo los derechos de uso de este audio'
+
+export type Music = {
+  file: string
+  volume: number
+  fade_seconds: number
+  rights_confirmation: typeof RIGHTS_CONFIRMATION
+}
+
+/** What to produce. Only `client_id` and `title` are required. */
+export type ReelBrief = {
+  client_id: string
+  title: string
+  subtitle?: string
+  template?: TemplateId
+  text?: string
+  name?: string
+  role?: string
+  formats?: FormatId[]
+  fps?: number
+  duration_seconds?: number
+  campaign?: string
+  logo?: string
+  captions?: Caption[]
+  music?: Music
+}
+
+export type TemplateCatalog = {
+  templates: { id: TemplateId; name: string; description: string; fields: string[] }[]
+  formats: { id: FormatId; width: number; height: number }[]
+  frame_rates: number[]
+  min_duration_seconds: number
+  max_duration_seconds: number
+}
+
+export type ReelRunSummary = WorkflowRunSummary & {
+  title: string
+  campaign: string
+  formats: FormatId[]
+}
+
+/** A file of a reel run, such as `reel.mp4` or `thumbnail-1x1.jpg`. */
+export type ReelFile = string
 
 export type BrandColors = {
   background: string
@@ -199,17 +244,32 @@ export class ApiError extends Error {
   }
 }
 
-async function errorFrom(response: Response): Promise<ApiError> {
+/**
+ * Build an ApiError from a failed response. With `validationMessages`, FastAPI's
+ * list of validation issues becomes their messages instead of a generic text.
+ */
+async function errorFrom(
+  response: Response,
+  { validationMessages = false } = {},
+): Promise<ApiError> {
   let message = `Request failed with status ${response.status}.`
   try {
     const body: unknown = await response.json()
-    if (
-      typeof body === 'object' &&
-      body !== null &&
-      'detail' in body &&
-      typeof body.detail === 'string'
-    ) {
-      message = body.detail
+    if (typeof body === 'object' && body !== null && 'detail' in body) {
+      if (typeof body.detail === 'string') {
+        message = body.detail
+      } else if (validationMessages && Array.isArray(body.detail)) {
+        // FastAPI validation errors: show each message, without Pydantic's prefix.
+        const messages = body.detail
+          .map((item: unknown) =>
+            typeof item === 'object' && item !== null && 'msg' in item ? String(item.msg) : '',
+          )
+          .filter(Boolean)
+          .map((text: string) => text.replace(/^Value error, /, ''))
+        if (messages.length > 0) {
+          message = messages.join(' ')
+        }
+      }
     }
   } catch {
     // Keep the generic message when the body is not JSON.
@@ -217,10 +277,14 @@ async function errorFrom(response: Response): Promise<ApiError> {
   return new ApiError(response.status, message)
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  options?: { validationMessages?: boolean },
+): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, init)
   if (!response.ok) {
-    throw await errorFrom(response)
+    throw await errorFrom(response, options)
   }
   return (await response.json()) as T
 }
@@ -392,11 +456,47 @@ export function cancelCopyReviewRun(runId: string): Promise<void> {
 }
 
 export function startReelRun(brief: ReelBrief): Promise<{ run_id: string }> {
-  return request('/workflows/create-reel/runs/background', {
+  return request(
+    '/workflows/create-reel/runs/background',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(brief),
+    },
+    { validationMessages: true },
+  )
+}
+
+export function getCreativeTemplates(): Promise<TemplateCatalog> {
+  return request('/creative/templates')
+}
+
+export function parseCaptionFile(file: File): Promise<{ captions: Caption[] }> {
+  const form = new FormData()
+  form.append('file', file)
+  return request('/creative/captions/parse', { method: 'POST', body: form })
+}
+
+/** Render one frame of the brief as PNG, without making the video. */
+export async function previewFrame(preview: {
+  brief: ReelBrief
+  format?: FormatId
+  seconds: number
+}): Promise<Blob> {
+  const response = await fetch(`${API_BASE}/creative/preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(brief),
+    body: JSON.stringify(preview),
   })
+  if (!response.ok) {
+    throw await errorFrom(response, { validationMessages: true })
+  }
+  return response.blob()
+}
+
+export function listReelRuns(clientId: string): Promise<ReelRunSummary[]> {
+  const query = new URLSearchParams({ client_id: clientId })
+  return request(`/workflows/create-reel/runs?${query}`)
 }
 
 export function cancelReelRun(runId: string): Promise<void> {
@@ -406,7 +506,7 @@ export function cancelReelRun(runId: string): Promise<void> {
 /** Reel files are served only to the client the run belongs to. */
 export function reelFileUrl(runId: string, clientId: string, file: ReelFile): string {
   const query = new URLSearchParams({ client_id: clientId })
-  return `${API_BASE}/workflows/create-reel/runs/${runId}/files/${file}?${query}`
+  return `${API_BASE}/workflows/create-reel/runs/${runId}/files/${encodeURIComponent(file)}?${query}`
 }
 
 export function runPath(workflow: WorkflowId, runId: string): string {

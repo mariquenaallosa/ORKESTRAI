@@ -1120,6 +1120,94 @@ def test_formats_and_campaign_are_validated():
     assert "Each format can be chosen once." in responses[1].text
 
 
+def test_preview_returns_one_frame_as_png_without_rendering_video(
+    fake_renderer, clients_dir, tmp_path, monkeypatch, productions
+):
+    add_asset(clients_dir, "aldisco", "logos", "Logo.png")
+    make_tone(clients_dir / "aldisco" / "assets" / "audio" / "song.wav", 20)
+    log = tmp_path / "request.json"
+    monkeypatch.setenv("FAKE_REQUEST_LOG", str(log))
+    brief = {
+        "client_id": "aldisco",
+        "title": "A",
+        "formats": ["9x16", "1x1"],
+        "fps": 25,
+        "logo": "Logo.png",
+        "music": {"file": "song.wav", "rights_confirmation": RIGHTS},
+    }
+
+    async def go():
+        async with client() as http:
+            return await http.post(
+                "/creative/preview",
+                json={"brief": brief, "format": "1x1", "seconds": 2},
+            )
+
+    response = asyncio.run(go())
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content.startswith(b"\x89PNG")
+    request = json.loads(log.read_text())
+    assert request["mode"] == "still"
+    assert request["frame"] == 50
+    assert request["format"] == "1x1"
+    assert request["output"].endswith(".png")
+    assert request["props"]["logo"] == "Logo.png"
+    # Audio plays no part in a still, so the track is not normalized.
+    assert "music" not in request["props"]
+    assert not Path(request["output"]).exists()
+    assert not Path(request["publicDir"]).exists()
+    assert not any(productions.rglob("*"))
+
+
+def test_preview_defaults_to_the_first_format_and_is_validated(
+    fake_renderer, tmp_path, monkeypatch
+):
+    log = tmp_path / "request.json"
+    monkeypatch.setenv("FAKE_REQUEST_LOG", str(log))
+    brief = {"client_id": "aldisco", "title": "A", "formats": ["4x5"]}
+
+    async def go():
+        async with client() as http:
+            post = lambda body: http.post("/creative/preview", json=body)
+            return [
+                await post({"brief": brief}),
+                await post({"brief": brief, "seconds": 15}),
+                await post({"brief": brief, "format": "1x1"}),
+                await post({"brief": {**brief, "logo": "missing.png"}}),
+                await post({"brief": {**brief, "client_id": "nobody"}}),
+                await post({"brief": {**brief, "title": "fail"}}),
+            ]
+
+    ok, late, other_format, logo, client_missing, failed = asyncio.run(go())
+    assert ok.status_code == 200
+    request = json.loads(log.read_text())
+    assert (request["format"], request["frame"]) == ("4x5", 90)
+    assert late.status_code == 422
+    assert "The preview time must be within the video." in late.text
+    assert other_format.status_code == 422
+    assert "Preview one of the brief's formats." in other_format.text
+    assert logo.json() == {"detail": "Logo not found for this client: missing.png."}
+    assert client_missing.status_code == 404
+    assert failed.status_code == 502
+    assert failed.json() == {"detail": "The preview could not be rendered."}
+
+
+def test_preview_waits_for_no_running_render(fake_renderer, monkeypatch):
+    monkeypatch.setattr(main, "_active_renders", {uuid4()})
+
+    async def go():
+        async with client() as http:
+            return await http.post(
+                "/creative/preview",
+                json={"brief": {"client_id": "aldisco", "title": "A"}},
+            )
+
+    response = asyncio.run(go())
+    assert response.status_code == 409
+    assert response.json() == {"detail": "A render is already running."}
+
+
 def test_workflows_do_not_share_runs(fake_renderer, monkeypatch):
     monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
 
