@@ -8,6 +8,7 @@ from app.database import dispose_engines
 from app.models import workflow_events, workflow_runs
 
 REPO_CLIENTS = clients.CLIENTS_DIR
+REPO_PROFILES = catalog.PROFILES_DIR
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +23,17 @@ def database(tmp_path_factory, monkeypatch):
 def productions(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("productions")
     monkeypatch.setattr(tools, "PRODUCTIONS_DIR", path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def profiles_dir(tmp_path_factory, monkeypatch):
+    """A copy of the repository profiles, so tests never write to config/agents."""
+    path = tmp_path_factory.mktemp("profiles") / "agents"
+    path.mkdir()
+    for profile in REPO_PROFILES.glob("*.yaml"):
+        shutil.copyfile(profile, path / profile.name)
+    monkeypatch.setattr(catalog, "PROFILES_DIR", path)
     return path
 
 

@@ -170,35 +170,48 @@ def test_lists_tools_and_agent_profiles():
         "lines",
     }
     assert profiles.status_code == 200
+    # Profiles written before Phase 9 load with these defaults.
+    defaults = {
+        "description": "",
+        "instructions": "",
+        "provider": "simulated",
+        "model": None,
+        "limits": {"max_retries": 0, "timeout_seconds": 90},
+        "status": "active",
+        "version": 1,
+    }
     assert profiles.json() == [
-        {
-            "id": "copywriter",
-            "name": "Copywriter",
-            "role": "Writes marketing drafts from a brief.",
-            "skills": ["copywriting"],
-            "tools": ["text_stats"],
-            "permissions": {"analyze_text": True},
-        },
-        {
-            "id": "reviewer",
-            "name": "Reviewer",
-            "role": "Reviews drafts against their brief.",
-            "skills": ["copy-review"],
-            "tools": [],
-            "permissions": {},
-        },
-        {
-            "id": "video-producer",
-            "name": "Video Producer",
-            "role": "Renders brand videos and checks their technical format.",
-            "skills": ["brand-reel"],
-            "tools": ["remotion_render", "probe_media", "make_thumbnail"],
-            "permissions": {
-                "render_video": True,
-                "read_media": True,
-                "write_media": True,
+        defaults | profile
+        for profile in [
+            {
+                "id": "copywriter",
+                "name": "Copywriter",
+                "role": "Writes marketing drafts from a brief.",
+                "skills": ["copywriting"],
+                "tools": ["text_stats"],
+                "permissions": {"analyze_text": True},
             },
-        },
+            {
+                "id": "reviewer",
+                "name": "Reviewer",
+                "role": "Reviews drafts against their brief.",
+                "skills": ["copy-review"],
+                "tools": [],
+                "permissions": {},
+            },
+            {
+                "id": "video-producer",
+                "name": "Video Producer",
+                "role": "Renders brand videos and checks their technical format.",
+                "skills": ["brand-reel"],
+                "tools": ["remotion_render", "probe_media", "make_thumbnail"],
+                "permissions": {
+                    "render_video": True,
+                    "read_media": True,
+                    "write_media": True,
+                },
+            },
+        ]
     ]
 
 
@@ -220,6 +233,14 @@ def test_lists_tools_and_agent_profiles():
         (
             "id: someone\nname: Reviewer\nrole: Reviews.\n",
             "reviewer.yaml: id 'someone' must match the file.",
+        ),
+        (
+            "id: reviewer\nname: Reviewer\nrole: Reviews.\npermissions: {root: true}\n",
+            "reviewer.yaml: unknown permission 'root'.",
+        ),
+        (
+            "id: reviewer\nname: Reviewer\nrole: Reviews.\nstatus: disabled\n",
+            "Disabled agent profile: reviewer.",
         ),
     ],
 )

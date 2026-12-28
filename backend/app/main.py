@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy import Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import clients, storage, tools
+from app import agent_admin, clients, storage, tools
 from app.agents import registered_agents
 from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -51,6 +51,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     for task in (*COPY_REVIEW.tasks, *CREATE_REEL.tasks):
         if task.agent not in profiles:
             raise ProfileError(f"Missing agent profile: {task.agent}.")
+        if profiles[task.agent].status != "active":
+            raise ProfileError(f"Disabled agent profile: {task.agent}.")
     yield
 
 
@@ -127,6 +129,62 @@ async def list_tools() -> list[dict[str, Any]]:
 @app.get("/agent-profiles")
 async def list_agent_profiles() -> list[AgentProfile]:
     return list(get_catalog().profiles.values())
+
+
+AGENT_NOT_FOUND = {404: {"description": "Agent not found"}}
+
+
+@app.get("/workflow-agents")
+def list_workflow_agents() -> dict[str, list[str]]:
+    return agent_admin.workflow_agents()
+
+
+def agent_errors(action):
+    """Run an agent admin action, turning its errors into HTTP responses."""
+    try:
+        return action()
+    except agent_admin.AgentNotFound as exc:
+        raise HTTPException(status_code=404, detail="Agent not found.") from exc
+    except agent_admin.AgentExists as exc:
+        raise HTTPException(status_code=409, detail="Agent already exists.") from exc
+    except agent_admin.AgentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except agent_admin.AgentInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ProfileError as exc:
+        logger.exception("Agent profile files could not be used")
+        raise HTTPException(
+            status_code=500, detail="The agent profile files could not be used."
+        ) from exc
+
+
+@app.get("/agent-profiles/{agent_id}", responses=AGENT_NOT_FOUND)
+def get_agent_profile(agent_id: str) -> AgentProfile:
+    return agent_errors(lambda: agent_admin.get_agent(agent_id))
+
+
+@app.post("/agent-profiles", status_code=201)
+def create_agent_profile(request: AgentProfile) -> AgentProfile:
+    return agent_errors(lambda: agent_admin.create_agent(request))
+
+
+@app.put("/agent-profiles/{agent_id}", responses=AGENT_NOT_FOUND)
+def update_agent_profile(agent_id: str, request: AgentProfile) -> AgentProfile:
+    return agent_errors(lambda: agent_admin.update_agent(agent_id, request))
+
+
+@app.post(
+    "/agent-profiles/{agent_id}/duplicate", status_code=201, responses=AGENT_NOT_FOUND
+)
+def duplicate_agent_profile(
+    agent_id: str, request: agent_admin.DuplicateRequest
+) -> AgentProfile:
+    return agent_errors(lambda: agent_admin.duplicate_agent(agent_id, request))
+
+
+@app.get("/agent-profiles/{agent_id}/versions", responses=AGENT_NOT_FOUND)
+def list_agent_versions(agent_id: str) -> list[AgentProfile]:
+    return agent_errors(lambda: agent_admin.list_versions(agent_id))
 
 
 # --- clients -----------------------------------------------------------------
