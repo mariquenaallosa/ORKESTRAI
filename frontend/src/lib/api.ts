@@ -545,3 +545,107 @@ export async function getRun(
   }
   return (await response.json()) as WorkflowRun
 }
+
+export const POST_STATUSES = [
+  'draft',
+  'pending_approval',
+  'approved',
+  'scheduled',
+  'published',
+  'failed',
+  'rejected',
+  'cancelled',
+] as const
+export type PostStatus = (typeof POST_STATUSES)[number]
+
+/** Only the simulated publisher is configured; the others are refused. */
+export const PUBLISHERS = ['simulated', 'meta', 'tiktok', 'youtube'] as const
+export type PublisherId = (typeof PUBLISHERS)[number]
+
+export type PostInput = {
+  client_id: string
+  network: string
+  account: string
+  text: string
+  run_id: string | null
+  media_file: string | null
+  /** ISO 8601 with a time zone; the backend stores it in UTC. */
+  scheduled_at: string
+  publisher: PublisherId
+}
+
+export type SocialPost = Omit<PostInput, 'publisher'> & {
+  post_id: string
+  publisher: string
+  status: PostStatus
+  version: number
+  approved_by: string | null
+  result: { message: string; simulated: boolean; published_externally: boolean } | null
+  created_at: string
+  updated_at: string
+  published_at: string | null
+}
+
+export type PostEvent = {
+  post_id: string
+  sequence: number
+  action: string
+  from_status: PostStatus | null
+  to_status: PostStatus
+  actor: 'user' | 'scheduler' | 'publisher'
+  reason: string | null
+  timestamp: string
+}
+
+const POSTS = '/social/posts'
+
+function postPath(postId: string, action = ''): string {
+  return `${POSTS}/${encodeURIComponent(postId)}${action}`
+}
+
+function sendPost<T>(path: string, method: 'POST' | 'PUT', body: unknown): Promise<T> {
+  return request(
+    path,
+    { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+    { validationMessages: true },
+  )
+}
+
+export function listPosts(
+  clientId: string,
+  { network, start, end }: { network?: string; start?: string; end?: string } = {},
+): Promise<SocialPost[]> {
+  const query = new URLSearchParams({ client_id: clientId })
+  if (network) query.set('network', network)
+  if (start) query.set('start', start)
+  if (end) query.set('end', end)
+  return request(`${POSTS}?${query}`)
+}
+
+export function createPost(post: PostInput): Promise<SocialPost> {
+  return sendPost(POSTS, 'POST', post)
+}
+
+export function updatePost(postId: string, post: PostInput, version: number): Promise<SocialPost> {
+  return sendPost(postPath(postId), 'PUT', { ...post, version })
+}
+
+export function submitPost(postId: string): Promise<SocialPost> {
+  return sendPost(postPath(postId, '/submit'), 'POST', {})
+}
+
+export function approvePost(postId: string, approvedBy: string): Promise<SocialPost> {
+  return sendPost(postPath(postId, '/approve'), 'POST', { approved_by: approvedBy, confirm: true })
+}
+
+export function rejectPost(postId: string, reason: string): Promise<SocialPost> {
+  return sendPost(postPath(postId, '/reject'), 'POST', { reason })
+}
+
+export function cancelPost(postId: string): Promise<SocialPost> {
+  return sendPost(postPath(postId, '/cancel'), 'POST', { confirm: true })
+}
+
+export function postHistoryStreamUrl(postId: string): string {
+  return `${API_BASE}${postPath(postId, '/history/stream')}`
+}

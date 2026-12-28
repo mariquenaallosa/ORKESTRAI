@@ -3,6 +3,7 @@ import { Route, Routes } from 'react-router'
 
 import { AppLayout } from '@/layouts/AppLayout'
 import { AgentsPage } from '@/pages/AgentsPage'
+import { CalendarPage } from '@/pages/CalendarPage'
 import { ClientsPage } from '@/pages/ClientsPage'
 import { ControlCenterPage } from '@/pages/ControlCenterPage'
 import { CreativePage } from '@/pages/CreativePage'
@@ -32,6 +33,7 @@ export function AppRoutes() {
           }
         />
         <Route path="creative" element={<CreativePage />} />
+        <Route path="calendar" element={<CalendarPage />} />
         <Route path="skills" element={<SkillsPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

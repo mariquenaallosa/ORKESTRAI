@@ -2,6 +2,7 @@ import {
   BookOpen,
   Bot,
   Building2,
+  CalendarDays,
   Clapperboard,
   GitFork,
   LayoutDashboard,
@@ -19,6 +20,7 @@ const NAVIGATION: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/agents', label: 'Agents', icon: Bot },
   { to: '/workflows', label: 'Workflows', icon: GitFork },
   { to: '/creative', label: 'Creative', icon: Clapperboard },
+  { to: '/calendar', label: 'Calendar', icon: CalendarDays },
   { to: '/skills', label: 'Skills', icon: BookOpen },
 ]
 
