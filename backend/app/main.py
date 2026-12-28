@@ -35,6 +35,7 @@ from app import (
     tools,
     workflow_defs,
 )
+from app import scheduler as social_scheduler
 from app.agents import registered_agents
 from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -74,7 +75,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             raise ProfileError(f"Missing agent profile: {task.agent}.")
         if profiles[task.agent].status != "active":
             raise ProfileError(f"Disabled agent profile: {task.agent}.")
-    yield
+    # Posts a stopped server left half published fail instead of retrying.
+    for post in social_scheduler.recover_interrupted(database()):
+        event_bus.notify(post.post_id)
+    publishing = asyncio.create_task(
+        social_scheduler.run_forever(database, event_bus.notify)
+    )
+    try:
+        yield
+    finally:
+        publishing.cancel()
+        with suppress(asyncio.CancelledError):
+            await publishing
 
 
 app = FastAPI(title="ORKESTRAI", version="0.1.0a0", lifespan=lifespan)

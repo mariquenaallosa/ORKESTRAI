@@ -20,7 +20,7 @@ from pydantic import (
 )
 from sqlalchemy import Engine, Row, func, insert, select, update
 
-from app import clients, storage, tools
+from app import clients, publishers, storage, tools
 from app.clients import ClientId
 from app.models import POST_STATUSES, social_post_events, social_posts
 from app.reel import CREATE_REEL, MEDIA_FILES
@@ -38,6 +38,7 @@ PostStatus = Literal[
 PublisherId = Literal["simulated", "meta", "tiktok", "youtube"]
 Actor = Literal["user", "scheduler", "publisher"]
 assert set(PostStatus.__args__) == set(POST_STATUSES)
+assert set(PublisherId.__args__) == set(publishers.KNOWN_PUBLISHERS)
 
 # Statuses a person may still edit or cancel, and what an edit leads to.
 EDIT_RESULT: dict[str, str] = {
@@ -173,8 +174,10 @@ def check_input(data: PostInput, engine: Engine) -> None:
         for account in client.social
     ):
         raise PostInvalid("Add this account to the client's profile first.")
-    if data.publisher != "simulated":
-        raise PostInvalid(f"The {data.publisher} publisher is not configured.")
+    try:
+        publishers.get_publisher(data.publisher)
+    except publishers.PublisherNotConfigured as exc:
+        raise PostInvalid(str(exc)) from exc
     if data.media_file is None:
         if data.run_id is not None:
             raise PostInvalid("Choose the file of the production to attach.")
@@ -335,6 +338,7 @@ def transition(
     reason: str | None = None,
     values: dict[str, Any] | None = None,
     version: int | None = None,
+    due_by: str | None = None,
 ) -> Post:
     """Move a post to `to_status` if it is in an allowed status, atomically.
 
@@ -354,6 +358,8 @@ def transition(
             )
         if version is not None and version != row.version:
             raise PostConflict("The post changed since you opened it. Reload it first.")
+        if due_by is not None and row.scheduled_at > due_by:
+            raise PostConflict("The post is not due yet.")
         changed = connection.execute(
             update(social_posts)
             .where(
@@ -445,4 +451,17 @@ def cancel_post(engine: Engine, post_id: UUID) -> Post:
         allowed=tuple(EDIT_RESULT),
         to_status="cancelled",
         actor="user",
+    )
+
+
+def claim_post(engine: Engine, post_id: UUID, *, due_by: str) -> Post:
+    """Take a due approved post for publishing; only one caller succeeds."""
+    return transition(
+        engine,
+        post_id,
+        action="claimed",
+        allowed=("approved",),
+        to_status="scheduled",
+        actor="scheduler",
+        due_by=due_by,
     )

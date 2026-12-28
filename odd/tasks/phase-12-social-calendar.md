@@ -19,8 +19,8 @@ Out of scope: real credentials, OAuth, publishing to real networks, metrics (Ana
 
 ## Tasks
 
-- [x] T1 S1,S2,S6 — migration 0006, post storage, CRUD, transitions and history API (inline) — RED 19 failed, GREEN 263 passed
-- [ ] T2 S4,S5 — publishers and scheduler (inline)
+- [x] T1 S1,S2,S6 — migration 0006, post storage, CRUD, transitions and history API (inline) — RED 19 failed, GREEN 263 passed — a35860a
+- [x] T2 S4,S5 — publishers and scheduler (inline) — RED collection error, GREEN 271 passed
 - [ ] T3 S3,S6 — calendar page with approvals and history panel (inline)
 - [ ] T4 S7 — docs (README, DEVELOPMENT_STATUS, ADR 0009), acceptance run, independent verifier (items 1 migration, 2 approval guard, 4 scheduler concurrency)
 
@@ -30,3 +30,4 @@ Route evidence: units depend on each other (scheduler on storage, frontend on AP
 
 - L1 (2026-12-28) User approved the proposal "¿Aprobás la Fase 12 así, con publicador simulado y las integraciones reales para más adelante, cuando haya credenciales y autorización?" with: "dale"
 - L2 (2026-12-28) T1: social posts API with transitions, history and SSE; unknown client on list returns 404 (test fixed: no test-label client in the temp copy). Full suite 263 passed.
+- L3 (2026-12-28) T2: publishers (simulated only; meta/tiktok/youtube not configured) and scheduler (claim with version guard and due check, interrupted posts fail at startup, loop in lifespan). Parallel cycles publish once; no socket opened. Native review of a35860a awaits user consent.
