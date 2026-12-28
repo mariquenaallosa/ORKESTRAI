@@ -9,14 +9,19 @@ export type StepStatus = 'completed' | 'failed' | 'skipped' | 'cancelled'
 export type ToolUse = {
   tool: string
   status: 'completed' | 'denied' | 'failed'
-  output?: Record<string, number> | null
+  output?: Record<string, number | string> | null
   reason?: DenialReason | null
 }
 
 export type DenialReason = 'not_assigned' | 'missing_permission'
 
+export type WorkflowId = 'copy-review' | 'create-reel'
+
+/** The task a step or event belongs to. */
+export type StepName = 'copywriter' | 'reviewer' | 'render' | 'verify'
+
 export type WorkflowStep = {
-  agent: 'copywriter' | 'reviewer'
+  agent: StepName
   status: StepStatus
   output?: string | null
   skills: string[]
@@ -38,13 +43,25 @@ export type WorkflowRunSummary = {
 
 export type WorkflowStepEvent = {
   run_id: string
-  step: 'copywriter' | 'reviewer' | 'workflow'
-  status: StepStatus | 'started' | 'tool_completed' | 'tool_denied' | 'tool_failed'
+  step: StepName | 'workflow'
+  status:
+    | StepStatus
+    | 'started'
+    | 'progress'
+    | 'tool_completed'
+    | 'tool_denied'
+    | 'tool_failed'
   timestamp: string
-  reason?: 'provider_error' | DenialReason
+  reason?: 'provider_error' | 'render_error' | DenialReason
   skills?: string[]
   tool?: string
+  /** Real render progress from 0 to 1, on progress events only. */
+  progress?: number
 }
+
+export type ReelBrief = { title: string; subtitle: string }
+
+export type ReelFile = 'reel.mp4' | 'thumbnail.jpg'
 
 export type SkillSummary = {
   id: string
@@ -137,24 +154,54 @@ export function startCopyReviewRun(brief: string): Promise<{ run_id: string }> {
   })
 }
 
-export async function cancelCopyReviewRun(runId: string): Promise<void> {
-  const response = await fetch(
-    `${API_BASE}/workflows/copy-review/runs/${runId}/cancel`,
-    { method: 'POST' },
-  )
+export function cancelCopyReviewRun(runId: string): Promise<void> {
+  return cancelRun('copy-review', runId)
+}
+
+export function startReelRun(brief: ReelBrief): Promise<{ run_id: string }> {
+  return request('/workflows/create-reel/runs/background', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(brief),
+  })
+}
+
+export function cancelReelRun(runId: string): Promise<void> {
+  return cancelRun('create-reel', runId)
+}
+
+export function reelFileUrl(runId: string, file: ReelFile): string {
+  return `${API_BASE}/workflows/create-reel/runs/${runId}/files/${file}`
+}
+
+export function runPath(workflow: WorkflowId, runId: string): string {
+  return `/workflows/${workflow}/runs/${runId}`
+}
+
+async function cancelRun(workflow: WorkflowId, runId: string): Promise<void> {
+  const response = await fetch(`${API_BASE}${runPath(workflow, runId)}/cancel`, {
+    method: 'POST',
+  })
   if (!response.ok) {
     throw await errorFrom(response)
   }
 }
 
 /** Returns the finished run, or null while the run is still in progress. */
-export async function getCopyReviewRun(
+export function getCopyReviewRun(
   runId: string,
   signal?: AbortSignal,
 ): Promise<WorkflowRun | null> {
-  const response = await fetch(`${API_BASE}/workflows/copy-review/runs/${runId}`, {
-    signal,
-  })
+  return getRun('copy-review', runId, signal)
+}
+
+/** Returns the finished run, or null while the run is still in progress. */
+export async function getRun(
+  workflow: WorkflowId,
+  runId: string,
+  signal?: AbortSignal,
+): Promise<WorkflowRun | null> {
+  const response = await fetch(`${API_BASE}${runPath(workflow, runId)}`, { signal })
   if (response.status === 404) {
     return null
   }

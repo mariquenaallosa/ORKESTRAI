@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge'
 const VARIANTS = {
   completed: 'default',
   started: 'secondary',
+  progress: 'secondary',
   tool_completed: 'secondary',
   tool_denied: 'destructive',
   tool_failed: 'destructive',

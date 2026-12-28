@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
 import { runsQuery } from '@/features/dashboard/queries'
-import type { WorkflowStepEvent } from '@/lib/api'
+import type { WorkflowId, WorkflowStepEvent } from '@/lib/api'
 import { followRun, type RunOutcome } from '@/lib/run-stream'
 
 export type FollowedRun = {
@@ -12,7 +12,10 @@ export type FollowedRun = {
 }
 
 /** Streams one run's events. Remount with a new key to follow another run. */
-export function useFollowRun(runId: string): FollowedRun {
+export function useFollowRun(
+  runId: string,
+  workflow: WorkflowId = 'copy-review',
+): FollowedRun {
   const queryClient = useQueryClient()
   const [state, setState] = useState<FollowedRun>({
     events: [],
@@ -23,6 +26,7 @@ export function useFollowRun(runId: string): FollowedRun {
   useEffect(() => {
     const controller = new AbortController()
     followRun(runId, {
+      workflow,
       signal: controller.signal,
       onEvent: (event) =>
         setState((current) => ({ ...current, events: [...current.events, event] })),
@@ -39,7 +43,7 @@ export function useFollowRun(runId: string): FollowedRun {
         setState((current) => ({ ...current, error: message }))
       })
     return () => controller.abort()
-  }, [runId, queryClient])
+  }, [runId, workflow, queryClient])
 
   return state
 }

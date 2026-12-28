@@ -1,7 +1,9 @@
 import {
   API_BASE,
   ApiError,
-  getCopyReviewRun,
+  getRun,
+  runPath,
+  type WorkflowId,
   type WorkflowRun,
   type WorkflowStepEvent,
 } from '@/lib/api'
@@ -11,6 +13,7 @@ export type RunOutcome =
   | { kind: 'unavailable'; message: string }
 
 export type FollowRunOptions = {
+  workflow?: WorkflowId
   onEvent: (event: WorkflowStepEvent, sequence: number) => void
   signal?: AbortSignal
   retryDelayMs?: number
@@ -63,11 +66,12 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function finishedOutcome(
+  workflow: WorkflowId,
   runId: string,
   signal?: AbortSignal,
 ): Promise<RunOutcome | null> {
   try {
-    const run = await getCopyReviewRun(runId, signal)
+    const run = await getRun(workflow, runId, signal)
     return run && { kind: 'finished', run }
   } catch (error) {
     if (error instanceof ApiError && error.status === 500) {
@@ -78,7 +82,7 @@ async function finishedOutcome(
 }
 
 /**
- * Follows a background copy-review run until it finishes.
+ * Follows a background workflow run until it finishes.
  *
  * The server closes the stream when the run finishes or after its timeout, so
  * the client reconnects with Last-Event-ID until the run result is available.
@@ -87,6 +91,7 @@ async function finishedOutcome(
 export async function followRun(
   runId: string,
   {
+    workflow = 'copy-review',
     onEvent,
     signal,
     retryDelayMs = 500,
@@ -101,7 +106,7 @@ export async function followRun(
       headers['Last-Event-ID'] = String(cursor)
     }
     const response = await fetch(
-      `${API_BASE}/workflows/copy-review/runs/${runId}/events/stream`,
+      `${API_BASE}${runPath(workflow, runId)}/events/stream`,
       { headers, signal },
     )
 
@@ -109,7 +114,7 @@ export async function followRun(
       // The background task may not have recorded its first event yet.
       missingAttempts += 1
       if (missingAttempts >= maxMissingAttempts) {
-        const outcome = await finishedOutcome(runId, signal)
+        const outcome = await finishedOutcome(workflow, runId, signal)
         if (outcome) {
           return outcome
         }
@@ -138,7 +143,7 @@ export async function followRun(
       }
     }
 
-    const outcome = await finishedOutcome(runId, signal)
+    const outcome = await finishedOutcome(workflow, runId, signal)
     if (outcome) {
       return outcome
     }

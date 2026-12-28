@@ -1,4 +1,10 @@
-import { BookOpen, LayoutDashboard, type LucideIcon, Workflow } from 'lucide-react'
+import {
+  BookOpen,
+  Clapperboard,
+  LayoutDashboard,
+  type LucideIcon,
+  Workflow,
+} from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
 
 import { cn } from '@/lib/utils'
@@ -6,6 +12,7 @@ import { cn } from '@/lib/utils'
 const NAVIGATION: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/control', label: 'Control Center', icon: Workflow },
+  { to: '/creative', label: 'Creative', icon: Clapperboard },
   { to: '/skills', label: 'Skills', icon: BookOpen },
 ]
 
