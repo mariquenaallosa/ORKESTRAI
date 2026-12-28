@@ -708,3 +708,33 @@ def test_a_symlinked_client_production_folder_is_refused(run_dir, tmp_path):
                 {"directory": str(linked / "run"), "file": "reel.mp4"},
             )
         )
+
+
+def test_a_symlinked_run_folder_is_not_served(fake_renderer, productions):
+    async def go():
+        async with client() as http:
+            assert (await http.post("/clients", json=SECOND_CLIENT)).status_code == 201
+            aldisco_id = (await start_reel(http)).json()["run_id"]
+            label_id = (await start_reel(http, client_id="test-label")).json()["run_id"]
+            label_run = productions / "test-label" / label_id
+            shutil.rmtree(label_run)
+            label_run.symlink_to(productions / "aldisco" / aldisco_id)
+            return await http.get(
+                f"{REELS}/{label_id}/files/reel.mp4?client_id=test-label"
+            )
+
+    assert asyncio.run(go()).status_code == 404
+
+
+def test_media_tools_refuse_a_symlinked_run_folder(run_dir, productions):
+    linked = productions / "aldisco" / "linked"
+    linked.symlink_to(run_dir, target_is_directory=True)
+
+    with pytest.raises(ToolFailed):
+        asyncio.run(
+            invoke_tool(
+                MEDIA_PROFILE,
+                "probe_media",
+                {"directory": str(linked), "file": "reel.mp4"},
+            )
+        )

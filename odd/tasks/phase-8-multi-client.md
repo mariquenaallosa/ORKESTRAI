@@ -20,7 +20,7 @@ Branch: `feat/multi-client`. Delivery: ask-on-risk. Runners: pytest (backend), v
 - T2 S3-S6 isolated productions, migration 0004, brand-driven reel, `brand-reel` skill — inline — done (RED: ReelBrand import, protocol 'Unknown composition', 0004 missing; GREEN 137 passed, remotion 4 tests + typecheck)
 - T3 S7 frontend Clients page + Creative selector — inline — done (RED: 9 failing; GREEN 21 tests, lint, typecheck, build)
 - T4 docs (README, DEVELOPMENT_STATUS, ADR 0005) + real E2E render — inline — done (two real renders, 10 s each, 1080×1920 30 fps 15.0 s h264, separate folders, own palette + slogan in frames, cross-client 404, unscoped 422, Range 206, upload 201/409/traversal 422, forbidden slogan 422, README adapter command exit 0)
-- T5 independent verifier — delegated (high-risk: migration item 1, path isolation/upload item 2) — pending
+- T5 independent verifier — delegated (high-risk: migration item 1, path isolation/upload item 2) — done: no blockers, S1-S7 PASS; advisories 1-2 fixed with regression tests (140 passed)
 
 ## Log
 
@@ -29,3 +29,4 @@ Branch: `feat/multi-client`. Delivery: ask-on-risk. Runners: pytest (backend), v
 - L3 (2026-12-28) Migrations run with `PRAGMA foreign_keys=ON`; a batch downgrade of `workflow_runs` copies and drops the table and cascades away every event (scratch check: 0 events left). 0004 downgrade uses native `ALTER TABLE ... DROP COLUMN` (SQLite 3.45); round-trip test keeps runs and events.
 - L4 (2026-12-28) Reel listing and file download require `client_id` and check the run's stored client; detail/events/cancel stay keyed by the random run UUID.
 - L5 (2026-12-28) Frontend has no formatter config; a default `npx prettier` run reformatted unrelated files. Reverted: untouched files restored from HEAD, edits reapplied to clean files; new files formatted single quotes, no semicolons, width 100. An unrequested change to `errorFrom` (list `detail` messages) was dropped because `ControlCenterPage` pins the generic message.
+- L6 (2026-12-28) Verifier advisories: (1) leftover `.brand.md.tmp` symlink made PUT write outside the client → `_write_atomic` uses `mkstemp`; (2) a symlinked run folder was served and accepted by `_media_path` → refused in both. Not fixed, local filesystem access needed: check-then-create window on asset folders (TOCTOU); 0004 downgrade needs SQLite ≥ 3.35. Nits: Windows reserved names accepted; pre-0004 reel runs (NULL client) no longer listed.

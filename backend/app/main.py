@@ -600,7 +600,14 @@ async def get_reel_file(
         or run.status == "running"
     ):
         raise HTTPException(status_code=404, detail="File not found.")
-    path = tools.production_dir(client_id, run_id) / name
-    if path.is_symlink() or not path.is_file():
+    folder = tools.production_dir(client_id, run_id)
+    path = folder / name
+    # A symlinked client, run, or file could point at another client's files.
+    if (
+        folder.parent.is_symlink()
+        or folder.is_symlink()
+        or path.is_symlink()
+        or not path.is_file()
+    ):
         raise HTTPException(status_code=404, detail="File not found.")
     return FileResponse(path, media_type=media_type)

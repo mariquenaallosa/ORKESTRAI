@@ -224,3 +224,18 @@ def test_clients_do_not_see_each_others_assets(clients_dir):
 
     assert call("GET", "/clients/test-label/assets").json() == []
     assert len(call("GET", "/clients/aldisco/assets").json()) == 1
+
+
+def test_saving_a_profile_never_follows_a_leftover_temporary_symlink(
+    clients_dir, tmp_path
+):
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret")
+    (clients_dir / "aldisco" / ".brand.md.tmp").symlink_to(outside)
+    aldisco = call("GET", "/clients/aldisco").json()
+
+    response = call("PUT", "/clients/aldisco", json={**aldisco, "brand": "# New\n"})
+
+    assert response.status_code == 200
+    assert outside.read_text() == "secret"
+    assert (clients_dir / "aldisco" / "brand.md").read_text() == "# New\n"

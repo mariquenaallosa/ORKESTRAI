@@ -7,6 +7,7 @@ be read or written through another's.
 
 import os
 import re
+import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Annotated, BinaryIO
@@ -230,9 +231,16 @@ def get_client(client_id: str) -> Client:
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    # mkstemp creates a new file exclusively, so it never follows a symlink
+    # left in the folder.
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def _write_client(folder: Path, client: Client) -> None:

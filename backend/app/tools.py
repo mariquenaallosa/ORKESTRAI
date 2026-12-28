@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -148,10 +149,14 @@ def _executable(name: str) -> str:
 def _media_path(directory: str, name: str) -> Path:
     """Return a file path inside a run directory, refusing anything else."""
     root = PRODUCTIONS_DIR.resolve()
-    folder = Path(directory).resolve()
+    given = Path(os.path.abspath(directory))
+    folder = given.resolve()
     client = folder.parent
     if (
-        client.parent != root
+        # A symlinked run or client folder could point into another client.
+        given.is_symlink()
+        or given.parent.is_symlink()
+        or client.parent != root
         or not re.fullmatch(CLIENT_ID_PATTERN, client.name)
         or not folder.is_dir()
     ):

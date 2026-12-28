@@ -42,3 +42,7 @@ enforced in code with path validation, not by agent instructions.
   client, not users. A user who knows another client's id can request it.
 - Reel detail, events, and cancel stay keyed by the random run id.
 - Runs saved before Phase 8 have no client and do not appear in reel listings.
+- Symlink checks run before files are created, so someone with write access to
+  the data folders could still swap a folder for a link in between. The API
+  alone cannot do this.
+- Downgrading migration `0004` needs SQLite 3.35 or later.
