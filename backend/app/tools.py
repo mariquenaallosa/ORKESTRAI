@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from app.clients import CLIENT_ID_PATTERN
+from app.clients import CLIENT_ID_PATTERN, AssetRejected, ClientId, asset_path
 from app.profiles import AgentProfile
 from app.render import RENDER_TIMEOUT_SECONDS, ReelBrief
 
@@ -95,6 +95,9 @@ TEXT_STATS = ToolSpec(
 # the workflow gives them.
 MediaFileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*\.mp4$")]
 ImageFileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*\.jpg$")]
+AudioFileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*\.wav$")]
+# Streaming platforms play music at about -14 LUFS.
+TARGET_LOUDNESS_LUFS = -14
 MEDIA_COMMAND_TIMEOUT = 30
 # Media tools only work inside a run directory under this root. Each
 # create-reel run writes its files to PRODUCTIONS_DIR/<client_id>/<run_id>/.
@@ -121,6 +124,8 @@ class MediaInfo(BaseModel):
     fps: float
     duration_seconds: float
     codec: str
+    # None when the file has no audio stream.
+    audio_codec: str | None = None
 
 
 class ThumbnailInput(BaseModel):
@@ -132,6 +137,21 @@ class ThumbnailInput(BaseModel):
 
 
 class ThumbnailOutput(BaseModel):
+    file: str
+
+
+class NormalizeAudioInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: ClientId
+    # One of the client's audio assets, by file name.
+    file: str
+    directory: str
+    output: AudioFileName
+    duration_seconds: Annotated[int, Field(ge=1, le=600)]
+
+
+class NormalizeAudioOutput(BaseModel):
     file: str
 
 
@@ -189,8 +209,7 @@ def probe_media(request: ProbeMediaInput) -> MediaInfo:
         [
             _executable("ffprobe"),
             "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "stream=codec_name,width,height,r_frame_rate",
+            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate",
             "-show_entries", "format=duration",
             "-of", "json",
             str(path),
@@ -198,15 +217,18 @@ def probe_media(request: ProbeMediaInput) -> MediaInfo:
     )  # fmt: skip
     try:
         data = json.loads(output)
-        stream = data["streams"][0]
+        streams = data["streams"]
+        video = next(s for s in streams if s.get("codec_type") == "video")
+        audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
         return MediaInfo(
-            width=stream["width"],
-            height=stream["height"],
-            fps=round(float(Fraction(stream["r_frame_rate"])), 3),
+            width=video["width"],
+            height=video["height"],
+            fps=round(float(Fraction(video["r_frame_rate"])), 3),
             duration_seconds=round(float(data["format"]["duration"]), 3),
-            codec=stream["codec_name"],
+            codec=video["codec_name"],
+            audio_codec=audio["codec_name"] if audio else None,
         )
-    except (ValueError, KeyError, IndexError, ZeroDivisionError) as exc:
+    except (ValueError, KeyError, StopIteration, ZeroDivisionError) as exc:
         raise ToolRunError("ffprobe returned an unexpected result.") from exc
 
 
@@ -233,6 +255,34 @@ def make_thumbnail(request: ThumbnailInput) -> ThumbnailOutput:
     if not thumbnail.is_file():
         raise ToolRunError("ffmpeg did not write the thumbnail.")
     return ThumbnailOutput(file=request.thumbnail)
+
+
+def normalize_audio(request: NormalizeAudioInput) -> NormalizeAudioOutput:
+    """Write a loudness-normalized copy of a client's track; the original is only read."""
+    try:
+        source = asset_path(request.client_id, "audio", request.file)
+    except (AssetRejected, LookupError) as exc:
+        raise ToolRunError("The audio asset does not exist.") from exc
+    output = _media_path(request.directory, request.output)
+    if output.exists():
+        raise ToolRunError("The normalized audio already exists.")
+    _run(
+        [
+            _executable("ffmpeg"),
+            "-v", "error", "-n",
+            # Read only the part the video uses.
+            "-t", str(request.duration_seconds),
+            "-i", str(source),
+            "-vn",
+            "-af", f"loudnorm=I={TARGET_LOUDNESS_LUFS}:TP=-1.5:LRA=11",
+            "-ar", "48000",
+            "-c:a", "pcm_s16le",
+            str(output),
+        ]
+    )  # fmt: skip
+    if not output.is_file():
+        raise ToolRunError("ffmpeg did not write the normalized audio.")
+    return NormalizeAudioOutput(file=request.output)
 
 
 REMOTION_RENDER = ToolSpec(
@@ -268,8 +318,29 @@ MAKE_THUMBNAIL = ToolSpec(
     run=make_thumbnail,
 )
 
+NORMALIZE_AUDIO = ToolSpec(
+    id="normalize_audio",
+    name="Normalize audio",
+    description=(
+        f"Write a copy of a client's audio track at {TARGET_LOUDNESS_LUFS} LUFS "
+        "with FFmpeg loudnorm."
+    ),
+    input_model=NormalizeAudioInput,
+    output_model=NormalizeAudioOutput,
+    permissions=frozenset({"read_media", "write_media"}),
+    timeout_seconds=MEDIA_COMMAND_TIMEOUT,
+    run=normalize_audio,
+)
+
 TOOLS: dict[str, ToolSpec] = {
-    tool.id: tool for tool in (TEXT_STATS, REMOTION_RENDER, PROBE_MEDIA, MAKE_THUMBNAIL)
+    tool.id: tool
+    for tool in (
+        TEXT_STATS,
+        REMOTION_RENDER,
+        PROBE_MEDIA,
+        MAKE_THUMBNAIL,
+        NORMALIZE_AUDIO,
+    )
 }
 
 

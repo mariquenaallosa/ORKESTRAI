@@ -30,6 +30,8 @@ export const ROLE_MAX_LENGTH = 80
 export const CAPTION_MAX_LENGTH = 120
 export const MAX_CAPTIONS = 200
 // Same rule as the backend's asset names, limited to image types.
+const AUDIO_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\.(mp3|wav|m4a|flac)$/i
+export const MAX_FADE_SECONDS = 5
 const LOGO_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\.(png|svg|jpe?g|webp)$/i
 
 export const COLOR_NAMES = ['background', 'surface', 'primary', 'accent', 'text', 'muted'] as const
@@ -47,11 +49,15 @@ export type LowerThirdText = { name: string; role: string }
 
 export type Caption = { start: number; end: number; text: string }
 
-/** Shown over every template. */
+export type Music = { file: string; volume: number; fadeSeconds: number }
+
+/** Shown over, or played with, every template. */
 export type Overlay = {
   /** A file in publicDir, or null for no logo. */
   logo: string | null
   captions: Caption[]
+  /** A track in publicDir, or null for silence. */
+  music: Music | null
 }
 
 type TemplateProps<Text> = Text & Overlay & { colors: BrandColors }
@@ -203,6 +209,35 @@ function parseLogo(value: unknown, publicDir: string | null): string | null {
   return value
 }
 
+function boundedNumber(value: unknown, field: string, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new InvalidRequest(`${field} must be from ${min} to ${max}.`)
+  }
+  return value
+}
+
+function parseMusic(value: unknown, publicDir: string | null): Music | null {
+  if (value === undefined || value === null) {
+    return null
+  }
+  if (!isRecord(value)) {
+    throw new InvalidRequest('music must be an object.')
+  }
+  rejectUnknown(value, ['file', 'volume', 'fadeSeconds'], 'music fields')
+  const { file } = value
+  if (typeof file !== 'string' || file.length > 100 || !AUDIO_NAME.test(file)) {
+    throw new InvalidRequest('music.file must be a file name of an MP3, WAV, M4A or FLAC file.')
+  }
+  if (publicDir === null) {
+    throw new InvalidRequest('music needs publicDir.')
+  }
+  return {
+    file,
+    volume: boundedNumber(value.volume, 'music.volume', 0, 1),
+    fadeSeconds: boundedNumber(value.fadeSeconds, 'music.fadeSeconds', 0, MAX_FADE_SECONDS),
+  }
+}
+
 function parseCaptions(value: unknown, durationSeconds: number): Caption[] {
   if (value === undefined) {
     return []
@@ -278,7 +313,7 @@ export function parseRequest(raw: string): RenderRequest {
   if (!isRecord(props)) {
     throw new InvalidRequest('props must be an object.')
   }
-  rejectUnknown(props, [...TEMPLATE_FIELDS[template], 'colors', 'logo', 'captions'], 'props')
+  rejectUnknown(props, [...TEMPLATE_FIELDS[template], 'colors', 'logo', 'captions', 'music'], 'props')
   const text = TEMPLATE_TEXT[template](props)
   return {
     composition: template,
@@ -292,6 +327,7 @@ export function parseRequest(raw: string): RenderRequest {
       colors: parseColors(props.colors),
       logo: parseLogo(props.logo, publicDir),
       captions: parseCaptions(props.captions, durationSeconds),
+      music: parseMusic(props.music, publicDir),
     },
   } as RenderRequest
 }

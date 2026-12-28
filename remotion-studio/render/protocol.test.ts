@@ -44,6 +44,7 @@ test('parseRequest accepts a valid request and trims the text', () => {
       colors,
       logo: null,
       captions: [],
+      music: null,
     },
   })
 })
@@ -82,6 +83,7 @@ test('parseRequest accepts the TitleCard and LowerThird templates', () => {
     colors,
     logo: null,
     captions: [],
+    music: null,
   })
   const lowerThird = {
     composition: 'LowerThird',
@@ -94,6 +96,7 @@ test('parseRequest accepts the TitleCard and LowerThird templates', () => {
     colors,
     logo: null,
     captions: [],
+    music: null,
   })
 })
 
@@ -144,6 +147,40 @@ test('parseRequest rejects invalid logos and captions', () => {
       /captions\[1\] must start after captions\[0\] ends/,
     ],
     [withProps({ captions: Array(201).fill(caption) }), /at most 200 captions/],
+  ]
+  for (const [raw, message] of cases) {
+    assert.throws(() => parseRequest(raw), (error: unknown) => {
+      assert.ok(error instanceof InvalidRequest)
+      assert.match(error.message, message)
+      return true
+    })
+  }
+})
+
+test('parseRequest accepts a music track from the public folder', () => {
+  const request = parseRequest(
+    JSON.stringify({
+      ...valid,
+      publicDir: '/tmp/public',
+      props: { ...valid.props, music: { file: 'music.wav', volume: 0.5, fadeSeconds: 2 } },
+    }),
+  )
+  assert.deepEqual(request.props.music, { file: 'music.wav', volume: 0.5, fadeSeconds: 2 })
+  assert.equal(parseRequest(JSON.stringify(valid)).props.music, null)
+})
+
+test('parseRequest rejects invalid music', () => {
+  const music = { file: 'music.wav', volume: 0.5, fadeSeconds: 2 }
+  const withMusic = (value: unknown, extra: object = { publicDir: '/tmp/public' }) =>
+    JSON.stringify({ ...valid, ...extra, props: { ...valid.props, music: value } })
+  const cases: [string, RegExp][] = [
+    [withMusic(music, {}), /music needs publicDir/],
+    [withMusic({ ...music, file: '../a.wav' }), /music.file must be a file name/],
+    [withMusic({ ...music, file: 'a.png' }), /music.file must be a file name/],
+    [withMusic({ ...music, volume: 1.5 }), /music.volume must be from 0 to 1/],
+    [withMusic({ ...music, fadeSeconds: 6 }), /music.fadeSeconds must be from 0 to 5/],
+    [withMusic({ ...music, loop: true }), /Unknown music fields: loop/],
+    [withMusic('music.wav'), /music must be an object/],
   ]
   for (const [raw, message] of cases) {
     assert.throws(() => parseRequest(raw), (error: unknown) => {

@@ -28,6 +28,7 @@ export function BrandReel({
   colors,
   logo = null,
   captions = [],
+  music = null,
 }: BrandReelProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
@@ -122,6 +123,7 @@ export function BrandReel({
       <Overlay
         logo={logo}
         captions={captions}
+        music={music}
         colors={colors}
         captionsTop={(260 + 720 + 30) * scale}
       />

@@ -31,17 +31,54 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def make_video(path: Path, size: str, seconds: int) -> Path:
+def make_video(path: Path, size: str, seconds: int, *, audio=False) -> Path:
+    tone = ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}"]
     subprocess.run(
         [
             "ffmpeg", "-v", "error", "-f", "lavfi",
             "-i", f"color=c=black:s={size}:r=30:d={seconds}",
+            *(tone if audio else []),
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            *(["-c:a", "aac", "-shortest"] if audio else []),
             str(path),
         ],
         check=True,
     )  # fmt: skip
     return path
+
+
+def make_tone(path: Path, seconds: int, volume: float = 0.05) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-f", "lavfi",
+            "-i", f"sine=frequency=440:duration={seconds}",
+            "-af", f"volume={volume}", str(path),
+        ],
+        check=True,
+    )  # fmt: skip
+    return path
+
+
+def loudness(path: Path) -> float:
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-i",
+            str(path),
+            "-af",
+            "ebur128",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    summary = result.stderr.rsplit("Summary:", 1)[1]
+    return float(summary.split("I:", 1)[1].split("LUFS", 1)[0])
 
 
 @pytest.fixture(scope="session")
@@ -258,6 +295,7 @@ def test_probe_media_reads_the_video_format(run_dir):
         "fps": 30.0,
         "duration_seconds": 15.0,
         "codec": "h264",
+        "audio_codec": None,
     }
 
 
@@ -364,7 +402,9 @@ def test_tools_endpoint_lists_media_tools():
         "remotion_render",
         "probe_media",
         "make_thumbnail",
+        "normalize_audio",
     }
+    assert tools["normalize_audio"]["permissions"] == ["read_media", "write_media"]
     assert tools["remotion_render"]["permissions"] == ["render_video"]
     assert tools["make_thumbnail"]["permissions"] == ["read_media", "write_media"]
     assert set(TOOLS) == set(tools)
@@ -424,7 +464,8 @@ def test_create_reel_renders_verifies_and_serves_the_files(fake_renderer, produc
     assert verify_step["tools"] == [
         {"tool": "probe_media", "status": "completed", "reason": None,
          "output": {"width": 1080, "height": 1920, "fps": 30.0,
-                    "duration_seconds": 15.0, "codec": "h264"}},
+                    "duration_seconds": 15.0, "codec": "h264",
+                    "audio_codec": None}},
         {"tool": "make_thumbnail", "status": "completed", "reason": None,
          "output": {"file": "thumbnail.jpg"}},
     ]  # fmt: skip
@@ -805,6 +846,149 @@ def test_logo_and_captions_are_validated(fake_renderer, clients_dir):
     }
     assert "Caption 1 must end by 15 s." in responses[4].text
     assert "Caption 2 starts before caption 1 ends." in responses[5].text
+
+
+RIGHTS = "Tengo los derechos de uso de este audio"
+
+
+def test_normalize_audio_writes_a_new_file_at_minus_14_lufs(run_dir, clients_dir):
+    source = make_tone(clients_dir / "aldisco" / "assets" / "audio" / "song.wav", 20)
+    before = source.read_bytes()
+    payload = {
+        "client_id": "aldisco",
+        "file": "song.wav",
+        "directory": str(run_dir),
+        "output": "music.wav",
+        "duration_seconds": 6,
+    }
+    output = asyncio.run(invoke_tool(AUDIO_PROFILE, "normalize_audio", payload))
+    assert output.model_dump() == {"file": "music.wav"}
+    normalized = run_dir / "music.wav"
+    assert abs(loudness(normalized) - -14) <= 1.5
+    assert abs(loudness(source) - -14) > 5
+    assert source.read_bytes() == before
+    # Never overwrites, and only reads the client's own audio.
+    with pytest.raises(ToolFailed):
+        asyncio.run(invoke_tool(AUDIO_PROFILE, "normalize_audio", payload))
+    for change in (
+        {"file": "../song.wav"},
+        {"file": "missing.wav"},
+        {"client_id": "other"},
+    ):
+        with pytest.raises(ToolFailed):
+            asyncio.run(
+                invoke_tool(
+                    AUDIO_PROFILE,
+                    "normalize_audio",
+                    {**payload, "output": "other.wav", **change},
+                )
+            )
+
+
+AUDIO_PROFILE = AgentProfile(
+    id="audio",
+    name="Audio",
+    role="Normalizes audio.",
+    tools=("normalize_audio",),
+    permissions={"read_media": True, "write_media": True},
+)
+
+
+def test_music_requires_the_rights_confirmation(fake_renderer, clients_dir):
+    make_tone(clients_dir / "aldisco" / "assets" / "audio" / "song.wav", 20)
+
+    async def go():
+        async with client() as http:
+            post = lambda music: http.post(
+                f"{REELS}/background",
+                json={"client_id": "aldisco", "title": "A", "music": music},
+            )
+            return [
+                await post({"file": "song.wav"}),
+                await post({"file": "song.wav", "rights_confirmation": "yes"}),
+                await post({"file": "missing.wav", "rights_confirmation": RIGHTS}),
+                await post(
+                    {"file": "song.wav", "rights_confirmation": RIGHTS, "volume": 2}
+                ),
+            ]
+
+    responses = asyncio.run(go())
+    assert [r.status_code for r in responses] == [422] * 4
+    for response in responses[:2]:
+        message = response.json()["detail"][0]["msg"]
+        assert message == f'Value error, To use music, confirm: "{RIGHTS}".'
+    assert responses[2].json() == {
+        "detail": "Music not found for this client: missing.wav."
+    }
+
+
+def test_music_is_normalized_rendered_and_verified(
+    fake_renderer, clients_dir, tmp_path, monkeypatch, productions
+):
+    source = make_tone(clients_dir / "aldisco" / "assets" / "audio" / "song.wav", 20)
+    before = source.read_bytes()
+    monkeypatch.setenv(
+        "FAKE_REEL_SOURCE",
+        str(make_video(tmp_path / "v.mp4", "1080x1920", 15, audio=True)),
+    )
+    log = tmp_path / "request.json"
+    monkeypatch.setenv("FAKE_REQUEST_LOG", str(log))
+    music = {
+        "file": "song.wav",
+        "volume": 0.5,
+        "fade_seconds": 2,
+        "rights_confirmation": RIGHTS,
+    }
+
+    async def go():
+        async with client() as http:
+            accepted = await http.post(
+                f"{REELS}/background",
+                json={"client_id": "aldisco", "title": "A", "music": music},
+            )
+            run_id = accepted.json()["run_id"]
+            return run_id, (await http.get(f"{REELS}/{run_id}")).json()
+
+    run_id, run = asyncio.run(go())
+    assert run["status"] == "completed"
+    render_step, verify_step = run["steps"]
+    assert [t["tool"] for t in render_step["tools"]] == [
+        "normalize_audio",
+        "remotion_render",
+    ]
+    assert verify_step["tools"][0]["output"]["audio_codec"] == "aac"
+    request = json.loads(log.read_text())
+    assert request["props"]["music"] == {
+        "file": "music.wav",
+        "volume": 0.5,
+        "fadeSeconds": 2.0,
+    }
+    assert (productions / "aldisco" / run_id / "music.wav").is_file()
+    assert source.read_bytes() == before
+    stored = json.loads(saved_run(UUID(run_id)).brief)
+    assert stored["music"]["rights_confirmation"] == RIGHTS
+
+
+def test_verification_fails_when_music_is_missing_from_the_video(
+    fake_renderer, clients_dir
+):
+    make_tone(clients_dir / "aldisco" / "assets" / "audio" / "song.wav", 20)
+
+    async def go():
+        async with client() as http:
+            accepted = await http.post(
+                f"{REELS}/background",
+                json={
+                    "client_id": "aldisco",
+                    "title": "A",
+                    "music": {"file": "song.wav", "rights_confirmation": RIGHTS},
+                },
+            )
+            return (await http.get(f"{REELS}/{accepted.json()['run_id']}")).json()
+
+    run = asyncio.run(go())
+    assert run["status"] == "failed"
+    assert run["steps"][1]["status"] == "failed"
 
 
 def test_workflows_do_not_share_runs(fake_renderer, monkeypatch):

@@ -1,5 +1,6 @@
 import {
   AbsoluteFill,
+  Html5Audio,
   Img,
   interpolate,
   spring,
@@ -8,12 +9,13 @@ import {
   useVideoConfig,
 } from 'remotion'
 
-import type { BrandColors, Caption } from '../../render/protocol.ts'
+import type { BrandColors, Caption, Music } from '../../render/protocol.ts'
 import { FONT, useShortSideScale } from '../lib/video.ts'
 
 type OverlayProps = {
   logo: string | null
   captions: Caption[]
+  music?: Music | null
   colors: BrandColors
   /** Where the logo sits; templates keep it clear of their own content. */
   logoPosition?: 'top' | 'top-right'
@@ -25,18 +27,35 @@ type OverlayProps = {
 export function Overlay({
   logo,
   captions,
+  music = null,
   colors,
   logoPosition = 'top',
   captionsTop,
 }: OverlayProps) {
   return (
     <>
+      {music ? <Soundtrack music={music} /> : null}
       {logo ? <Logo file={logo} position={logoPosition} /> : null}
       {captions.length > 0 ? (
         <Captions captions={captions} colors={colors} top={captionsTop} />
       ) : null}
     </>
   )
+}
+
+/** Plays the track at its volume, fading it in and out. */
+function Soundtrack({ music }: { music: Music }) {
+  const { fps, durationInFrames } = useVideoConfig()
+  const fade = Math.min(music.fadeSeconds * fps, durationInFrames / 2)
+  const volume = (frame: number) =>
+    fade === 0
+      ? music.volume
+      : music.volume *
+        interpolate(frame, [0, fade, durationInFrames - fade, durationInFrames], [0, 1, 1, 0], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        })
+  return <Html5Audio src={staticFile(music.file)} volume={volume} />
 }
 
 /** Fades and scales the logo in. The image itself is shown unaltered. */

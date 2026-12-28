@@ -19,7 +19,14 @@ export type TitleCardProps = WithVideo &
   }
 
 /** A centered title and text over the brand's colors. */
-export function TitleCard({ title, text, colors, logo = null, captions = [] }: TitleCardProps) {
+export function TitleCard({
+  title,
+  text,
+  colors,
+  logo = null,
+  captions = [],
+  music = null,
+}: TitleCardProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
   const scale = useShortSideScale()
@@ -83,7 +90,7 @@ export function TitleCard({ title, text, colors, logo = null, captions = [] }: T
       >
         {text}
       </p>
-      <Overlay logo={logo} captions={captions} colors={colors} />
+      <Overlay logo={logo} captions={captions} music={music} colors={colors} />
     </AbsoluteFill>
   )
 }

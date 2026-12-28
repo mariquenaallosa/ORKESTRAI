@@ -204,7 +204,12 @@ def test_lists_tools_and_agent_profiles():
                 "name": "Video Producer",
                 "role": "Renders brand videos and checks their technical format.",
                 "skills": ["brand-reel"],
-                "tools": ["remotion_render", "probe_media", "make_thumbnail"],
+                "tools": [
+                    "remotion_render",
+                    "probe_media",
+                    "make_thumbnail",
+                    "normalize_audio",
+                ],
                 "permissions": {
                     "render_video": True,
                     "read_media": True,

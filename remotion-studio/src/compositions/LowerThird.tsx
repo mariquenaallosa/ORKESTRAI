@@ -19,7 +19,14 @@ export type LowerThirdProps = WithVideo &
   }
 
 /** A name and role that slide in near the bottom over the brand background. */
-export function LowerThird({ name, role, colors, logo = null, captions = [] }: LowerThirdProps) {
+export function LowerThird({
+  name,
+  role,
+  colors,
+  logo = null,
+  captions = [],
+  music = null,
+}: LowerThirdProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
   const scale = useShortSideScale()
@@ -95,7 +102,13 @@ export function LowerThird({ name, role, colors, logo = null, captions = [] }: L
           ) : null}
         </div>
       </div>
-      <Overlay logo={logo} captions={captions} colors={colors} logoPosition="top-right" />
+      <Overlay
+        logo={logo}
+        captions={captions}
+        music={music}
+        colors={colors}
+        logoPosition="top-right"
+      />
     </AbsoluteFill>
   )
 }

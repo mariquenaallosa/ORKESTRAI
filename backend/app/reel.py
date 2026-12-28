@@ -16,6 +16,7 @@ from app.orchestrator.plan import TaskContext, TaskError, TaskSpec, WorkflowDefi
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
 from app.render import (
+    MUSIC_FILE,
     ReelBrand,
     ReelBrief,
     RenderCancelled,
@@ -96,13 +97,25 @@ def matches_expected_format(
 
 
 def brief_assets(brief: ReelBrief) -> list[Path]:
-    """The client files the brief uses. Raises AssetRejected for a missing one."""
+    """The client files the render copies as they are. Raises AssetRejected."""
+    check_music(brief)
     if brief.logo is None:
         return []
     try:
         return [asset_path(brief.client_id, "logos", brief.logo)]
     except AssetRejected as exc:
         raise AssetRejected(f"Logo not found for this client: {brief.logo}.") from exc
+
+
+def check_music(brief: ReelBrief) -> None:
+    if brief.music is None:
+        return
+    try:
+        asset_path(brief.client_id, "audio", brief.music.file)
+    except AssetRejected as exc:
+        raise AssetRejected(
+            f"Music not found for this client: {brief.music.file}."
+        ) from exc
 
 
 def client_brand(client: Client) -> ReelBrand:
@@ -168,6 +181,19 @@ async def run_create_reel(
             # The asset was checked at start, so it changed during the run.
             record_failure("render", REMOTION_RENDER.id)
             raise TaskError from error
+        if brief.music is not None:
+            await use_tool(
+                "render",
+                "normalize_audio",
+                {
+                    "client_id": brief.client_id,
+                    "file": brief.music.file,
+                    "directory": str(output_dir),
+                    "output": MUSIC_FILE,
+                    "duration_seconds": brief.duration_seconds,
+                },
+            )
+            public_files.append(output_dir / MUSIC_FILE)
         try:
             await render(
                 brief,
@@ -188,27 +214,30 @@ async def run_create_reel(
         record_success("render", REMOTION_RENDER.id, RenderOutput(file=VIDEO_FILE))
         return VIDEO_FILE
 
-    async def use_tool(tool_id: str, payload: dict[str, str]) -> BaseModel:
+    async def use_tool(task_id: str, tool_id: str, payload: dict) -> BaseModel:
         try:
             output = await invoke_tool(profile, tool_id, payload)
         except ToolDenied as denial:
-            record_denial("verify", denial)
+            record_denial(task_id, denial)
             raise TaskError from denial
         except ToolFailed as failure:
-            record_failure("verify", failure.tool_id)
+            record_failure(task_id, failure.tool_id)
             raise TaskError from failure
-        record_success("verify", tool_id, output)
+        record_success(task_id, tool_id, output)
         return output
 
     async def verify_video() -> str:
         directory = str(output_dir)
         info = await use_tool(
-            "probe_media", {"directory": directory, "file": VIDEO_FILE}
+            "verify", "probe_media", {"directory": directory, "file": VIDEO_FILE}
         )
         assert isinstance(info, MediaInfo)
         if not matches_expected_format(info, brief):
             raise TaskError(f"Unexpected video format: {describe(info)}.")
+        if brief.music is not None and info.audio_codec is None:
+            raise TaskError("The video has no audio track.")
         await use_tool(
+            "verify",
             "make_thumbnail",
             {"directory": directory, "video": VIDEO_FILE, "thumbnail": THUMBNAIL_FILE},
         )

@@ -73,6 +73,36 @@ LogoName = Annotated[
 ]
 
 
+AudioName = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\.(?i:mp3|wav|m4a|flac)$",
+        max_length=100,
+    ),
+]
+# Recorded with the run whenever music is used.
+RIGHTS_CONFIRMATION = "Tengo los derechos de uso de este audio"
+# The normalized track's name in the run folder and the render's public folder.
+MUSIC_FILE = "music.wav"
+
+
+class Music(BaseModel):
+    """A track from the client's audio assets, played under the video."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: AudioName
+    volume: Annotated[float, Field(ge=0, le=1)] = 0.8
+    fade_seconds: Annotated[float, Field(ge=0, le=5)] = 1.0
+    rights_confirmation: str | None = None
+
+    @model_validator(mode="after")
+    def _rights_confirmed(self) -> "Music":
+        if self.rights_confirmation != RIGHTS_CONFIRMATION:
+            raise ValueError(f'To use music, confirm: "{RIGHTS_CONFIRMATION}".')
+        return self
+
+
 class ReelBrief(BaseModel):
     """What to produce. Only `client_id` and `title` are required."""
 
@@ -92,6 +122,7 @@ class ReelBrief(BaseModel):
     ] = DEFAULT_DURATION_SECONDS
     logo: LogoName | None = None
     captions: Annotated[list[Caption], Field(max_length=MAX_CAPTIONS)] = []
+    music: Music | None = None
 
     @model_validator(mode="after")
     def _template_fields(self) -> "ReelBrief":
@@ -131,6 +162,12 @@ def template_props(brief: ReelBrief, brand: ReelBrand) -> dict:
         props["logo"] = brief.logo
     if brief.captions:
         props["captions"] = [caption.model_dump() for caption in brief.captions]
+    if brief.music:
+        props["music"] = {
+            "file": MUSIC_FILE,
+            "volume": brief.music.volume,
+            "fadeSeconds": brief.music.fade_seconds,
+        }
     return props
 
 

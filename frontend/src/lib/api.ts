@@ -9,7 +9,7 @@ export type StepStatus = 'completed' | 'failed' | 'skipped' | 'cancelled'
 export type ToolUse = {
   tool: string
   status: 'completed' | 'denied' | 'failed'
-  output?: Record<string, number | string> | null
+  output?: Record<string, number | string | null> | null
   reason?: DenialReason | null
 }
 

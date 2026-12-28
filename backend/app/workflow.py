@@ -33,7 +33,7 @@ REVIEWER_SYSTEM = "Review the draft against the brief. Give concise feedback onl
 class ToolUse(BaseModel):
     tool: str
     status: Literal["completed", "denied", "failed"]
-    output: dict[str, int | float | str] | None = None
+    output: dict[str, int | float | str | None] | None = None
     reason: DenialReason | None = None
 
 

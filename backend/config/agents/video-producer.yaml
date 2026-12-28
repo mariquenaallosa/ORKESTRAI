@@ -7,6 +7,7 @@ tools:
   - remotion_render
   - probe_media
   - make_thumbnail
+  - normalize_audio
 permissions:
   render_video: true
   read_media: true
