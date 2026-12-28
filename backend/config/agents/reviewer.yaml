@@ -1,0 +1,7 @@
+id: reviewer
+name: Reviewer
+role: Reviews drafts against their brief.
+skills:
+  - copy-review
+tools: []
+permissions: {}

@@ -7,30 +7,49 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.agents import registered_agents
+from app.catalog import Catalog, get_catalog
 from app.copywriter import COPYWRITER_ID, OLLAMA_PROVIDER
 from app.ollama import OllamaError, generate_draft
 from app.orchestrator.executor import execute_plan
 from app.orchestrator.plan import TaskContext, TaskError, TaskSpec, WorkflowDefinition
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
+from app.profiles import profile_skills
+from app.skills import Skill
+from app.tools import DenialReason, TextStatsOutput, ToolDenied, ToolFailed, invoke_tool
 
 StepAgent = Literal["copywriter", "reviewer"]
 StepStatus = Literal["completed", "failed", "skipped", "cancelled"]
 RunStatus = Literal["completed", "failed", "cancelled"]
+ToolEventStatus = Literal["tool_completed", "tool_denied", "tool_failed"]
+COPYWRITER_SYSTEM = "You are a copywriter. Return only the requested draft."
+REVIEWER_SYSTEM = "Review the draft against the brief. Give concise feedback only."
+
+
+class ToolUse(BaseModel):
+    tool: str
+    status: Literal["completed", "denied", "failed"]
+    output: dict[str, int] | None = None
+    reason: DenialReason | None = None
 
 
 class WorkflowStep(BaseModel):
     agent: StepAgent
     status: StepStatus
     output: str | None = None
+    # Runs saved before skills and tools existed load with empty lists.
+    skills: list[str] = []
+    tools: list[ToolUse] = []
 
 
 class WorkflowStepEvent(BaseModel):
     run_id: UUID
     step: StepAgent | Literal["workflow"]
-    status: StepStatus | Literal["started"]
+    status: StepStatus | Literal["started"] | ToolEventStatus
     timestamp: datetime
-    reason: Literal["provider_error"] | None = None
+    reason: Literal["provider_error"] | DenialReason | None = None
+    skills: list[str] | None = None
+    tool: str | None = None
 
 
 class WorkflowRun(BaseModel):
@@ -52,12 +71,42 @@ def workflow_status(steps: list[WorkflowStep]) -> Literal["completed", "failed"]
     )
 
 
-async def review_draft(provider: str, brief: str, draft: str) -> str:
+class ReviewContext(BaseModel):
+    skills: list[Skill]
+    stats: TextStatsOutput | None = None
+
+
+def system_prompt(base: str, skills: list[Skill]) -> str:
+    """Add each assigned skill's instructions to an agent's system prompt."""
+    sections = [base]
+    sections.extend(f"## Skill: {skill.id}\n\n{skill.instructions}" for skill in skills)
+    return "\n\n".join(sections)
+
+
+async def write_draft(provider: str, brief: str, skills: list[Skill]) -> str | None:
+    """Draft with Ollama, or return None so the registered agent drafts instead."""
+    if provider != OLLAMA_PROVIDER:
+        return None
+    return await asyncio.to_thread(
+        generate_draft, brief, system=system_prompt(COPYWRITER_SYSTEM, skills)
+    )
+
+
+async def review_draft(
+    provider: str, brief: str, draft: str, context: ReviewContext
+) -> str:
     if provider == OLLAMA_PROVIDER:
+        prompt = f"Brief:\n{brief}\n\nDraft:\n{draft}"
+        if context.stats is not None:
+            stats = context.stats
+            prompt += (
+                f"\n\nDraft statistics: {stats.words} words, "
+                f"{stats.characters} characters, {stats.lines} lines."
+            )
         return await asyncio.to_thread(
             generate_draft,
-            f"Brief:\n{brief}\n\nDraft:\n{draft}",
-            system="Review the draft against the brief. Give concise feedback only.",
+            prompt,
+            system=system_prompt(REVIEWER_SYSTEM, context.skills),
         )
     return "Sample review (not AI-generated)."
 
@@ -77,24 +126,19 @@ async def run_copy_review(
     run_id: UUID,
     record_event: Callable[[WorkflowStepEvent], None],
     cancellation: asyncio.Event | None = None,
+    catalog: Catalog | None = None,
 ) -> WorkflowRun:
     copywriter = registered_agents()[COPYWRITER_ID]
+    catalog = catalog or get_catalog()
+    profiles = {task.agent: catalog.profiles[task.agent] for task in COPY_REVIEW.tasks}
+    skills = {
+        agent: profile_skills(profile, catalog.skills)
+        for agent, profile in profiles.items()
+    }
+    tool_uses: dict[str, list[ToolUse]] = {agent: [] for agent in profiles}
+    draft_stats: list[TextStatsOutput] = []
 
-    async def write(context: TaskContext) -> str:
-        try:
-            return (await copywriter.run(context.input)).draft
-        except OllamaError as exc:
-            raise TaskError from exc
-
-    async def review(context: TaskContext) -> str:
-        try:
-            return await review_draft(
-                copywriter.provider, context.input, context.outputs["copywriter"]
-            )
-        except OllamaError as exc:
-            raise TaskError from exc
-
-    def emit(task_id: str, status: str) -> None:
+    def emit(task_id: str, status: str, **details) -> None:
         record_event(
             WorkflowStepEvent(
                 run_id=run_id,
@@ -102,8 +146,60 @@ async def run_copy_review(
                 status=status,
                 timestamp=datetime.now(UTC),
                 reason="provider_error" if status == "failed" else None,
-            )
+                skills=list(profiles[task_id].skills) if status == "started" else None,
+            ).model_copy(update=details)
         )
+
+    async def use_text_stats(agent: str, text: str) -> TextStatsOutput | None:
+        try:
+            output = await invoke_tool(profiles[agent], "text_stats", {"text": text})
+        except ToolDenied as denial:
+            tool_uses[agent].append(
+                ToolUse(tool=denial.tool_id, status="denied", reason=denial.reason)
+            )
+            emit(agent, "tool_denied", tool=denial.tool_id, reason=denial.reason)
+            return None
+        except ToolFailed as failure:
+            tool_uses[agent].append(ToolUse(tool=failure.tool_id, status="failed"))
+            emit(agent, "tool_failed", tool=failure.tool_id)
+            return None
+        assert isinstance(output, TextStatsOutput)
+        tool_uses[agent].append(
+            ToolUse(tool="text_stats", status="completed", output=output.model_dump())
+        )
+        emit(agent, "tool_completed", tool="text_stats")
+        return output
+
+    async def write(context: TaskContext) -> str:
+        try:
+            draft = await write_draft(
+                copywriter.provider, context.input, skills["copywriter"]
+            )
+            if draft is None:
+                draft = (await copywriter.run(context.input)).draft
+        except OllamaError as exc:
+            raise TaskError from exc
+        if cancelled():
+            # The draft will be discarded, so the tool is not used.
+            return draft
+        stats = await use_text_stats("copywriter", draft)
+        if stats is not None:
+            draft_stats.append(stats)
+        return draft
+
+    async def review(context: TaskContext) -> str:
+        try:
+            return await review_draft(
+                copywriter.provider,
+                context.input,
+                context.outputs["copywriter"],
+                ReviewContext(
+                    skills=skills["reviewer"],
+                    stats=draft_stats[-1] if draft_stats else None,
+                ),
+            )
+        except OllamaError as exc:
+            raise TaskError from exc
 
     def cancelled() -> bool:
         return cancellation is not None and cancellation.is_set()
@@ -117,7 +213,16 @@ async def run_copy_review(
         cancelled=cancelled,
     )
     steps = [
-        WorkflowStep(agent=result.task_id, status=result.status, output=result.output)
+        WorkflowStep(
+            agent=result.task_id,
+            status=result.status,
+            output=result.output,
+            # A skipped step never started, so it loaded no skills.
+            skills=[]
+            if result.status == "skipped"
+            else list(profiles[result.task_id].skills),
+            tools=tool_uses[result.task_id],
+        )
         for result in results
     ]
     return WorkflowRun(

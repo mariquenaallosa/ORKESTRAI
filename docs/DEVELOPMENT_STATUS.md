@@ -79,3 +79,24 @@ seconds.
 The app lists runs finished in the current database only. It does not show
 standalone copywriter runs, and FastAPI does not serve the built files yet.
 ESLint requires TypeScript 6.0, so the frontend pins `typescript@~6.0`.
+
+## Phase 6: Skills and tools
+
+Agent skills live in `skills/<id>/SKILL.md` and agent profiles in
+`backend/config/agents/*.yaml`, both validated with Pydantic. The skill
+registry reports invalid skills without failing, while an invalid profile, one
+that assigns an unknown skill or tool, or a missing profile for a workflow
+agent stops the server at startup.
+
+The tool registry has one pure tool, `text_stats`. The engine allows a tool
+only when the agent's profile lists it and grants its permissions, and records
+`tool_completed`, `tool_denied`, or `tool_failed` events. Copy-review steps
+load their skills into the Ollama system prompt, the copywriter step uses
+`text_stats`, and the reviewer receives the statistics. Run results list each
+step's skills and tool uses. Migration `0002` adds the `skills` and `tool`
+event columns; existing runs and events are kept. See
+[ADR 0003](adr/0003-skills-and-tool-permissions.md).
+
+The API adds `/skills`, `/skills/{id}`, `/tools`, and `/agent-profiles`, and the
+frontend adds a Skills page. External skills, MCP servers, model-driven tool
+calling, and editing profiles from the UI are not supported yet.

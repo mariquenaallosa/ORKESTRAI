@@ -130,7 +130,10 @@ saved yet, the list is empty.
 Each workflow also records step events in the same database, as the steps
 execute. The log
 includes UTC timestamps and the `started`, `completed`, `failed`, or
-`skipped` state; provider failures use the reason `provider_error`. The log
+`skipped` state; provider failures use the reason `provider_error`. A
+`started` event lists the skills the step loaded. Tool events use
+`tool_completed`, `tool_denied`, or `tool_failed` with the tool ID, and a
+denial gives the reason `not_assigned` or `missing_permission`. The log
 does not store briefs or generated text.
 
 Use `GET /workflows/copy-review/runs/{run_id}/events` to read the recorded
@@ -188,3 +191,41 @@ reports `cancelled`, and the event log and SSE stream end with a
 `step: "workflow"`, `status: "cancelled"` event. Cancellation is supported
 only for background runs in a single server process, not across restarts
 or multiple workers.
+
+## Skills, tools, and agent profiles
+
+Skills for the agents that run inside ORKESTRAI live in `skills/`, one
+directory per skill with a `SKILL.md` file. The file starts with YAML front
+matter that has a `name` matching the directory and a `description`, followed
+by the instructions. Other front matter keys are ignored, so a skill cannot
+grant itself tools or permissions. Symbolic links inside `skills/` are
+followed, so only add skills you have reviewed. The skills in `.atl/` belong to the coding
+agent that develops ORKESTRAI and are not loaded.
+
+Agent profiles live in `backend/config/agents/`, one YAML file per agent named
+after its `id`. Each profile lists its `skills`, its `tools`, and its
+`permissions`. The server refuses to start when a profile has unknown fields,
+assigns a skill or tool that does not exist, or is missing for a workflow
+agent. Restart the server after
+editing skills or profiles.
+
+Tools are defined in code in `backend/app/tools.py`. The only tool is
+`text_stats`, which counts words, characters, and lines and needs the
+`analyze_text` permission. An agent can use a tool only when its profile lists
+the tool and grants every permission the tool needs. Agents cannot run shell
+commands.
+
+In the copy-review workflow, each step loads its profile's skills. With
+Ollama, the skill instructions are added to the step's system prompt. After
+the draft, the workflow calls `text_stats` for the copywriter and gives the
+result to the reviewer. Each step in the run result lists its `skills` and its
+`tools`, with each tool's status and output. If the tool is denied, the run
+continues without the statistics.
+
+- `GET /skills` lists the valid skills and reports invalid ones in `issues`.
+- `GET /skills/{id}` returns a skill's instructions. Unknown IDs return `404`.
+- `GET /tools` lists each tool with its permissions, time limit, and schemas.
+- `GET /agent-profiles` lists the agent profiles.
+
+The **Skills** page in the frontend lists the skills, the agents that use
+them, and their instructions as plain text.

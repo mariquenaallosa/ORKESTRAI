@@ -49,4 +49,7 @@ workflow_events = Table(
     # ISO 8601 text keeps the original timezone, which SQLite would drop.
     Column("timestamp", String, nullable=False),
     Column("reason", String),
+    # Skills loaded when a step starts, and the tool a tool event refers to.
+    Column("skills", JSON),
+    Column("tool", String),
 )

@@ -5,6 +5,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
     "fastapi",
+    "pyyaml>=6.0.3",
     "sqlalchemy>=2.1.10",
     "uvicorn",
 ]

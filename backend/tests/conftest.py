@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import select
 
-from app import main, storage
+from app import catalog, main, storage
 from app.database import dispose_engines
 from app.models import workflow_events, workflow_runs
 
@@ -12,6 +12,13 @@ def database(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(main, "DATABASE_PATH", path)
     yield path
     dispose_engines()
+
+
+@pytest.fixture(autouse=True)
+def fresh_catalog():
+    catalog.clear_catalog()
+    yield
+    catalog.clear_catalog()
 
 
 def saved_run(run_id):

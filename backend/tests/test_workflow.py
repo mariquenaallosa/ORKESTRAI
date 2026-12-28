@@ -71,11 +71,22 @@ def test_simulated_workflow(monkeypatch):
             "agent": "copywriter",
             "status": "completed",
             "output": "Sample draft (not AI-generated).",
+            "skills": ["copywriting"],
+            "tools": [
+                {
+                    "tool": "text_stats",
+                    "status": "completed",
+                    "output": {"words": 4, "characters": 32, "lines": 1},
+                    "reason": None,
+                }
+            ],
         },
         {
             "agent": "reviewer",
             "status": "completed",
             "output": "Sample review (not AI-generated).",
+            "skills": ["copy-review"],
+            "tools": [],
         },
     ]
     assert_saved(run)
@@ -125,31 +136,56 @@ def test_ollama_workflow_passes_the_draft_and_stops_on_failure(
     if fail_on_call == 1:
         assert len(prompts) == 1
         assert run["steps"] == [
-            {"agent": "copywriter", "status": "failed", "output": None},
-            {"agent": "reviewer", "status": "skipped", "output": None},
+            {
+                "agent": "copywriter",
+                "status": "failed",
+                "output": None,
+                "skills": ["copywriting"],
+                "tools": [],
+            },
+            {
+                "agent": "reviewer",
+                "status": "skipped",
+                "output": None,
+                "skills": [],
+                "tools": [],
+            },
         ]
     else:
         assert len(prompts) == 2
         assert prompts[1]["prompt"] == (
             "Brief:\nWrite a coffee ad.\n\nDraft:\nCoffee, freshly brewed."
+            "\n\nDraft statistics: 3 words, 23 characters, 1 lines."
         )
         assert prompts[1]["system"] != prompts[0]["system"]
         assert run["steps"][0] == {
             "agent": "copywriter",
             "status": "completed",
             "output": "Coffee, freshly brewed.",
+            "skills": ["copywriting"],
+            "tools": [
+                {
+                    "tool": "text_stats",
+                    "status": "completed",
+                    "output": {"words": 3, "characters": 23, "lines": 1},
+                    "reason": None,
+                }
+            ],
         }
         assert run["steps"][1] == {
             "agent": "reviewer",
             "status": "failed" if fail_on_call else "completed",
             "output": None if fail_on_call else "Clear and short.",
+            "skills": ["copy-review"],
+            "tools": [],
         }
     assert_saved(run)
     events = saved_events(run["run_id"])
     assert all(event["run_id"] == run["run_id"] for event in events)
     assert all(event["timestamp"] for event in events)
     assert all(
-        set(event) <= {"run_id", "step", "status", "timestamp", "reason"}
+        set(event)
+        <= {"run_id", "step", "status", "timestamp", "reason", "skills", "tool"}
         for event in events
     )
     expected = [("copywriter", "started")]
@@ -158,6 +194,7 @@ def test_ollama_workflow_passes_the_draft_and_stops_on_failure(
     else:
         expected.extend(
             [
+                ("copywriter", "tool_completed"),
                 ("copywriter", "completed"),
                 ("reviewer", "started"),
                 ("reviewer", "failed" if fail_on_call == 2 else "completed"),
@@ -322,6 +359,7 @@ def test_reads_saved_events_in_order(monkeypatch):
     assert response.json() == events
     assert [(event["step"], event["status"]) for event in events] == [
         ("copywriter", "started"),
+        ("copywriter", "tool_completed"),
         ("copywriter", "completed"),
         ("reviewer", "started"),
         ("reviewer", "completed"),
@@ -364,7 +402,7 @@ def test_background_run_sends_its_id_before_calling_provider(monkeypatch, failur
             raise OllamaError
         return CopywriterRun(run_id=run_id, draft="Draft")
 
-    async def reviewer(_provider, _brief, draft):
+    async def reviewer(_provider, _brief, draft, _context):
         assert failure_at != "copywriter"
         assert draft == "Draft"
         if failure_at == "reviewer":
@@ -413,6 +451,7 @@ def test_background_run_sends_its_id_before_calling_provider(monkeypatch, failur
                 expected += [("copywriter", "failed"), ("reviewer", "skipped")]
             else:
                 expected += [
+                    ("copywriter", "tool_completed"),
                     ("copywriter", "completed"),
                     ("reviewer", "started"),
                     ("reviewer", "failed" if failure_at else "completed"),

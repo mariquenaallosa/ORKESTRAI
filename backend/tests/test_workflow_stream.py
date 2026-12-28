@@ -104,6 +104,7 @@ def test_stream_delivers_before_workflow_finishes_and_replays(run_storage, monke
         assert snapshot.headers["content-type"] == "application/json"
         assert [(event["step"], event["status"]) for event in snapshot.json()] == [
             ("copywriter", "started"),
+            ("copywriter", "tool_completed"),
             ("copywriter", "completed"),
             ("reviewer", "started"),
             ("reviewer", "completed"),
@@ -114,7 +115,7 @@ def test_stream_delivers_before_workflow_finishes_and_replays(run_storage, monke
         replay = await get(path, "2")
         assert replay.status_code == 200
         assert parse_frames(replay.text) == list(enumerate(snapshot.json()[2:], 3))
-        assert (await get(path, "4")).text == ""
+        assert (await get(path, "5")).text == ""
 
     asyncio.run(exercise())
 

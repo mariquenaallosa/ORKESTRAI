@@ -1,0 +1,9 @@
+id: copywriter
+name: Copywriter
+role: Writes marketing drafts from a brief.
+skills:
+  - copywriting
+tools:
+  - text_stats
+permissions:
+  analyze_text: true

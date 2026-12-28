@@ -2,10 +2,10 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Response
@@ -16,10 +16,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import storage
 from app.agents import registered_agents
+from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
 from app.database import get_engine
 from app.events import EventBus
 from app.ollama import OllamaError
+from app.profiles import AgentProfile, ProfileError
+from app.skills import Skill, SkillIssue
+from app.tools import TOOLS
 from app.workflow import (
     COPY_REVIEW,
     WorkflowRun,
@@ -28,7 +32,19 @@ from app.workflow import (
     run_copy_review,
 )
 
-app = FastAPI(title="ORKESTRAI", version="0.1.0a0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Fail at startup when an agent profile is invalid, assigns unknown items,
+    # or is missing for an agent the workflow needs.
+    profiles = get_catalog().profiles
+    for task in COPY_REVIEW.tasks:
+        if task.agent not in profiles:
+            raise ProfileError(f"Missing agent profile: {task.agent}.")
+    yield
+
+
+app = FastAPI(title="ORKESTRAI", version="0.1.0a0", lifespan=lifespan)
 logger = logging.getLogger(__name__)
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 RUNS_DIR = DATA_DIR / "runs"
@@ -54,6 +70,49 @@ async def list_agents() -> list[dict[str, str]]:
         {"id": agent_id, "provider": agent.provider}
         for agent_id, agent in registered_agents().items()
     ]
+
+
+class SkillSummary(BaseModel):
+    id: str
+    name: str
+    description: str
+    path: str
+
+
+class SkillCatalog(BaseModel):
+    skills: list[SkillSummary]
+    issues: list[SkillIssue]
+
+
+@app.get("/skills")
+async def list_skills() -> SkillCatalog:
+    registry = get_catalog().skills
+    return SkillCatalog(
+        skills=[
+            SkillSummary.model_validate(skill.model_dump())
+            for skill in registry.skills.values()
+        ],
+        issues=registry.issues,
+    )
+
+
+@app.get("/skills/{skill_id}", responses={404: {"description": "Skill not found"}})
+async def get_skill(skill_id: str) -> Skill:
+    # Look the ID up in the registry; it is never used to build a file path.
+    skill = get_catalog().skills.skills.get(skill_id)
+    if skill is None:
+        raise HTTPException(status_code=404, detail="Skill not found.")
+    return skill
+
+
+@app.get("/tools")
+async def list_tools() -> list[dict[str, Any]]:
+    return [tool.describe() for tool in TOOLS.values()]
+
+
+@app.get("/agent-profiles")
+async def list_agent_profiles() -> list[AgentProfile]:
+    return list(get_catalog().profiles.values())
 
 
 @app.post(f"/agents/{COPYWRITER_ID}/runs", status_code=201)

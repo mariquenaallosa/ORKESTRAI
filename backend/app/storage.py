@@ -92,6 +92,8 @@ def record_event(engine: Engine, event: WorkflowStepEvent) -> int:
                 status=event.status,
                 timestamp=event.timestamp.isoformat(),
                 reason=event.reason,
+                skills=event.skills,
+                tool=event.tool,
             )
         )
     return sequence
@@ -119,6 +121,8 @@ def events_after(
                     status=row.status,
                     timestamp=row.timestamp,
                     reason=row.reason,
+                    skills=row.skills,
+                    tool=row.tool,
                 ),
             )
             for row in rows
