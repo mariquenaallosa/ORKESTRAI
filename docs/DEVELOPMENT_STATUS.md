@@ -57,3 +57,25 @@ Standalone copywriter runs are still saved as JSON files in
 `backend/data/runs/`. Workflow runs saved as JSON before this phase are not
 imported. Runs interrupted by a restart stay `running`, and the API reports
 them as not found; they are not resumed.
+
+## Phase 5: Frontend
+
+`frontend/` is a React single-page app built with Vite, TypeScript, Tailwind
+CSS, shadcn/ui, React Router, and TanStack Query. During development the Vite
+server listens on `127.0.0.1:5173` and forwards `/api/*` to the backend at
+`127.0.0.1:8000`, so the backend needs no CORS settings and was not changed.
+
+- **Dashboard** shows whether the backend is online, the registered agents, and
+  the finished copy-review runs.
+- **Control Center** starts a background copy-review run, shows its events as
+  they arrive, can cancel it, and shows each step's output when it finishes.
+
+The event stream client reads the SSE endpoint with `fetch`. It reconnects with
+`Last-Event-ID` when the server closes the stream before the run finishes,
+ignores events it has already received, and stops once the run detail is
+available. If the run never records an event, it gives up after about 10
+seconds.
+
+The app lists runs finished in the current database only. It does not show
+standalone copywriter runs, and FastAPI does not serve the built files yet.
+ESLint requires TypeScript 6.0, so the frontend pins `typescript@~6.0`.

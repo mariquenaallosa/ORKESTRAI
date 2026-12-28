@@ -20,6 +20,24 @@ uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 The first dependency sync can require network access. The health endpoint itself does not need an internet connection.
 
+## Run the frontend
+
+Requires Node.js 22.22, 24.15, or 26 and newer, plus npm. Start the backend first, then from the
+repository root:
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [the dashboard](http://127.0.0.1:5173). The Vite server listens on
+loopback only and forwards `/api/*` requests to the backend at
+`http://127.0.0.1:8000`. Use **Control Center** to start a copy-review run,
+watch its events, cancel it, and read the result.
+
+The first `npm ci` downloads packages from the npm registry.
+
 ## Run the checks
 
 From `backend/`:
@@ -28,6 +46,15 @@ From `backend/`:
 uv run --locked pytest
 uv run --locked ruff check .
 uv run --locked ruff format --check .
+```
+
+From `frontend/`:
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+npm run build
 ```
 
 See [development status](docs/DEVELOPMENT_STATUS.md) for the current scope.
