@@ -203,3 +203,72 @@ def test_the_server_runs_the_scheduler(monkeypatch):
         return False
 
     assert asyncio.run(serve())
+
+
+def edit_of(post, **changes):
+    return social.PostEdit(
+        client_id="aldisco",
+        network="Instagram",
+        account="@aldisco-test",
+        text="Texto nuevo.",
+        scheduled_at=LATER,
+        version=post.version,
+        **changes,
+    )
+
+
+def test_overlapping_cycles_and_edits_publish_each_post_at_most_once():
+    engine = main.database()
+    posts = [approved_post() for _ in range(20)]
+    errors = []
+
+    def cycles():
+        try:
+            for _ in range(5):
+                scheduler.run_cycle(engine, now=DUE)
+        except Exception as exc:  # noqa: BLE001 - any error fails the test
+            errors.append(repr(exc))
+
+    def person():
+        for index, post in enumerate(posts):
+            current = social.get_post(engine, post.post_id)
+            try:
+                if index % 2:
+                    social.edit_post(engine, post.post_id, edit_of(current))
+                else:
+                    social.cancel_post(engine, post.post_id)
+            except social.PostConflict:
+                pass
+
+    threads = [threading.Thread(target=cycles) for _ in range(4)]
+    threads.append(threading.Thread(target=person))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    for post in posts:
+        history = social.history(engine, post.post_id)
+        names = [event.action for event in history]
+        assert names.count("claimed") <= 1 and names.count("published") <= 1
+        assert [event.sequence for event in history] == list(range(1, len(history) + 1))
+        if social.get_post(engine, post.post_id).status == "published":
+            last_approval = max(i for i, name in enumerate(names) if name == "approved")
+            assert names[last_approval + 1 :] == ["claimed", "published"]
+
+
+def test_an_edit_between_reading_and_claiming_stops_the_publication(monkeypatch):
+    engine = main.database()
+    post = approved_post()
+    claim = social.claim_post
+
+    def edited_first(engine, post_id, *, due_by):
+        current = social.get_post(engine, post_id)
+        later = edit_of(current)
+        later.scheduled_at = LATER + timedelta(days=9)
+        social.edit_post(engine, post_id, later)
+        return claim(engine, post_id, due_by=due_by)
+
+    monkeypatch.setattr(social, "claim_post", edited_first)
+    assert scheduler.run_cycle(engine, now=DUE) == []
+    assert social.get_post(engine, post.post_id).status == "pending_approval"

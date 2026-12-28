@@ -22,7 +22,7 @@ Out of scope: real credentials, OAuth, publishing to real networks, metrics (Ana
 - [x] T1 S1,S2,S6 — migration 0006, post storage, CRUD, transitions and history API (inline) — RED 19 failed, GREEN 263 passed — a35860a
 - [x] T2 S4,S5 — publishers and scheduler (inline) — RED collection error, GREEN 271 passed — 08ef5d7
 - [x] T3 S3,S6 — calendar page with approvals and history panel (inline) — frontend 47 tests, lint, build pass — 1ae33ff
-- [ ] T4 S7 — docs (README, DEVELOPMENT_STATUS, ADR 0009), acceptance run, independent verifier (items 1 migration, 2 approval guard, 4 scheduler concurrency)
+- [x] T4 S7 — docs (README, DEVELOPMENT_STATUS, ADR 0009), acceptance run, independent verifier (items 1 migration, 2 approval guard, 4 scheduler concurrency) — 56e3ba7
 
 Route evidence: units depend on each other (scheduler on storage, frontend on API); no writer trigger; parent writes inline.
 
@@ -33,3 +33,4 @@ Route evidence: units depend on each other (scheduler on storage, frontend on AP
 - L3 (2026-12-28) T2: publishers (simulated only; meta/tiktok/youtube not configured) and scheduler (claim with version guard and due check, interrupted posts fail at startup, loop in lifespan). Parallel cycles publish once; no socket opened. Native review of a35860a awaits user consent.
 - L4 (2026-12-28) T3: CalendarPage (month/week with Intl, client and network filter, create/edit form with production video, submit/approve with name and confirmation, reject with reason, cancel with confirmation, history panel over SSE with reconnect).
 - L5 (2026-12-28) T4: README "Plan social posts", DEVELOPMENT_STATUS Phase 12, ADR 0009. Acceptance in temp dirs: real 5 s Aldisco reel rendered, post approved and published by the simulator at its time with history created/submitted/approved/claimed/published; draft and edited posts not published; reject without reason 422; other client's file 422; no outbound connection; client files and real DB untouched. Backend 271, frontend 47, lint, build pass. Independent verifier pending.
+- L6 (2026-12-28) Independent verifier: S1–S7 PASS, no blockers. Advisories: media re-check at publish for real publishers, approval has no authentication (loopback only), past times accepted, profile not re-checked after approval, recovery assumes one process, DB error in final transition leaves post scheduled until restart. Its overlap-with-edits and read-then-claim probes added as regression tests; backend 273 passed.
