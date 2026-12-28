@@ -21,10 +21,11 @@ describe('ControlCenterPage', () => {
       }
       if (url === `${RUNS}/${RUN_ID}/events/stream`) {
         return eventStream([
-          { id: 1, data: event('copywriter', 'started') },
-          { id: 2, data: event('copywriter', 'completed') },
-          { id: 3, data: event('reviewer', 'started') },
-          { id: 4, data: event('reviewer', 'completed') },
+          { id: 1, data: { ...event('copywriter', 'started'), skills: ['copywriting'] } },
+          { id: 2, data: { ...event('copywriter', 'tool_completed'), tool: 'text_stats' } },
+          { id: 3, data: event('copywriter', 'completed') },
+          { id: 4, data: { ...event('reviewer', 'started'), skills: ['copy-review'] } },
+          { id: 5, data: event('reviewer', 'completed') },
         ])
       }
       if (url === `${RUNS}/${RUN_ID}`) {
@@ -33,8 +34,27 @@ describe('ControlCenterPage', () => {
           provider: 'simulated',
           status: 'completed',
           steps: [
-            { agent: 'copywriter', status: 'completed', output: 'Fresh coffee, every week.' },
-            { agent: 'reviewer', status: 'completed', output: 'Clear and on brief.' },
+            {
+              agent: 'copywriter',
+              status: 'completed',
+              output: 'Fresh coffee, every week.',
+              skills: ['copywriting'],
+              tools: [
+                {
+                  tool: 'text_stats',
+                  status: 'completed',
+                  output: { words: 4, characters: 25, lines: 1 },
+                  reason: null,
+                },
+              ],
+            },
+            {
+              agent: 'reviewer',
+              status: 'completed',
+              output: 'Clear and on brief.',
+              skills: ['copy-review'],
+              tools: [],
+            },
           ],
         })
       }
@@ -54,11 +74,15 @@ describe('ControlCenterPage', () => {
       'listitem',
     )
     expect(events.map((item) => item.textContent)).toEqual([
-      expect.stringContaining('copywriterstarted'),
+      expect.stringContaining('copywriterstartedskills: copywriting'),
+      expect.stringContaining('copywritertool_completedtext_stats'),
       expect.stringContaining('copywritercompleted'),
-      expect.stringContaining('reviewerstarted'),
+      expect.stringContaining('reviewerstartedskills: copy-review'),
       expect.stringContaining('reviewercompleted'),
     ])
+    const result = screen.getByRole('region', { name: 'Result' })
+    expect(within(result).getByText('Skills: copywriting')).toBeInTheDocument()
+    expect(within(result).getByText('4 words, 25 characters, 1 lines')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
     expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1)
   })
@@ -87,7 +111,7 @@ describe('ControlCenterPage', () => {
               run_id: RUN_ID,
               provider: 'simulated',
               status: 'cancelled',
-              steps: [{ agent: 'copywriter', status: 'cancelled' }],
+              steps: [{ agent: 'copywriter', status: 'cancelled', skills: [], tools: [] }],
             })
           : json({ detail: 'Workflow run not found.' }, 404)
       }

@@ -17,8 +17,8 @@ const COMPLETED_RUN: WorkflowRun = {
   provider: 'simulated',
   status: 'completed',
   steps: [
-    { agent: 'copywriter', status: 'completed', output: 'Draft' },
-    { agent: 'reviewer', status: 'completed', output: 'Review' },
+    { agent: 'copywriter', status: 'completed', output: 'Draft', skills: [], tools: [] },
+    { agent: 'reviewer', status: 'completed', output: 'Review', skills: [], tools: [] },
   ],
 }
 

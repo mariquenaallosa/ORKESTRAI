@@ -6,10 +6,21 @@ export type RunStatus = 'completed' | 'failed' | 'cancelled'
 
 export type StepStatus = 'completed' | 'failed' | 'skipped' | 'cancelled'
 
+export type ToolUse = {
+  tool: string
+  status: 'completed' | 'denied' | 'failed'
+  output?: Record<string, number> | null
+  reason?: DenialReason | null
+}
+
+export type DenialReason = 'not_assigned' | 'missing_permission'
+
 export type WorkflowStep = {
   agent: 'copywriter' | 'reviewer'
   status: StepStatus
   output?: string | null
+  skills: string[]
+  tools: ToolUse[]
 }
 
 export type WorkflowRun = {
@@ -28,9 +39,34 @@ export type WorkflowRunSummary = {
 export type WorkflowStepEvent = {
   run_id: string
   step: 'copywriter' | 'reviewer' | 'workflow'
-  status: StepStatus | 'started'
+  status: StepStatus | 'started' | 'tool_completed' | 'tool_denied' | 'tool_failed'
   timestamp: string
-  reason?: 'provider_error'
+  reason?: 'provider_error' | DenialReason
+  skills?: string[]
+  tool?: string
+}
+
+export type SkillSummary = {
+  id: string
+  name: string
+  description: string
+  path: string
+}
+
+export type Skill = SkillSummary & { instructions: string }
+
+export type SkillCatalog = {
+  skills: SkillSummary[]
+  issues: { id: string; error: string }[]
+}
+
+export type AgentProfile = {
+  id: string
+  name: string
+  role: string
+  skills: string[]
+  tools: string[]
+  permissions: Record<string, boolean>
 }
 
 export class ApiError extends Error {
@@ -75,6 +111,18 @@ export function getHealth(): Promise<{ status: string }> {
 
 export function listAgents(): Promise<Agent[]> {
   return request('/agents')
+}
+
+export function listSkills(): Promise<SkillCatalog> {
+  return request('/skills')
+}
+
+export function getSkill(skillId: string): Promise<Skill> {
+  return request(`/skills/${encodeURIComponent(skillId)}`)
+}
+
+export function listAgentProfiles(): Promise<AgentProfile[]> {
+  return request('/agent-profiles')
 }
 
 export function listCopyReviewRuns(): Promise<WorkflowRunSummary[]> {

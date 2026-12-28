@@ -69,6 +69,12 @@ export function RunMonitor({ runId }: { runId: string }) {
                   </time>
                   <span className="w-24 font-medium">{event.step}</span>
                   <RunStatusBadge status={event.status} />
+                  {event.tool && <code className="text-xs">{event.tool}</code>}
+                  {event.skills && event.skills.length > 0 && (
+                    <span className="text-xs text-muted-foreground">
+                      skills: {event.skills.join(', ')}
+                    </span>
+                  )}
                   {event.reason && (
                     <span className="text-xs text-muted-foreground">{event.reason}</span>
                   )}
@@ -100,6 +106,24 @@ export function RunMonitor({ runId }: { runId: string }) {
                 <h3 className="flex items-center gap-2 text-sm font-medium capitalize">
                   {step.agent} <RunStatusBadge status={step.status} />
                 </h3>
+                {step.skills.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Skills: {step.skills.join(', ')}
+                  </p>
+                )}
+                {step.tools.map((use, index) => (
+                  <p key={index} className="flex items-center gap-2 text-xs">
+                    <code>{use.tool}</code>
+                    <RunStatusBadge status={use.status} />
+                    <span className="text-muted-foreground">
+                      {use.output
+                        ? Object.entries(use.output)
+                            .map(([name, value]) => `${value} ${name}`)
+                            .join(', ')
+                        : use.reason}
+                    </span>
+                  </p>
+                ))}
                 {step.output && (
                   <p className="whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">
                     {step.output}
