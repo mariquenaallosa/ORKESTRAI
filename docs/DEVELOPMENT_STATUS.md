@@ -128,3 +128,31 @@ downloaded.
 Not included yet: remocn, which could not be found on npm; the Remotion Player
 in the panel; other formats; subtitles and Whisper; audio; and the Aldisco
 logo.
+
+## Phase 8: Multi-client system
+
+Each client has a folder in `clients/<id>/` with a validated `client.yaml`
+brand profile, a `brand.md` guide for agents, and `assets/` by kind. The API
+lists, creates, reads, and updates clients, and lists and uploads assets with
+an extension allowlist, a 200 MB limit, and no overwrites. Ids, kinds, and file
+names are checked before a path is built, and symbolic links are refused.
+
+Aldisco is the first client, with the activity, tone, slogans, and
+restrictions from the master plan. A slogan that matches a forbidden one, such
+as «Más música. Menos ruido», is refused. Its colors are the provisional
+ORKESTRAI palette, because the master plan defines none for Aldisco.
+
+The composition is now the generic `BrandReel`, and the `aldisco-reel` skill is
+now `brand-reel`. A reel brief names its client; the render receives only that
+client's colors and first slogan. Productions are saved under
+`backend/data/productions/<client_id>/<run_id>/`, and migration `0004` stores
+each run's client. Reel listings and files are served only for the run's own
+client. See [ADR 0005](adr/0005-multi-client-isolation.md).
+
+The frontend adds a Clients page to edit profiles and upload assets, and a
+client selector on the Creative page.
+
+Not included yet: authentication, so isolation is between requests that name
+a client, not between users; deleting clients or assets; using assets such as
+logos or fonts in renders; per-client credentials and social accounts beyond
+their handles.

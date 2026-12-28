@@ -19,7 +19,7 @@ Branch: `feat/multi-client`. Delivery: ask-on-risk. Runners: pytest (backend), v
 - T1 S1-S3 clients, brand profiles, assets, Aldisco — inline — done 76dfcc8 (RED: import error; GREEN 28 client tests, 132 passed, ruff clean)
 - T2 S3-S6 isolated productions, migration 0004, brand-driven reel, `brand-reel` skill — inline — done (RED: ReelBrand import, protocol 'Unknown composition', 0004 missing; GREEN 137 passed, remotion 4 tests + typecheck)
 - T3 S7 frontend Clients page + Creative selector — inline — done (RED: 9 failing; GREEN 21 tests, lint, typecheck, build)
-- T4 docs (README, DEVELOPMENT_STATUS, ADR 0005) + real E2E render — inline — pending
+- T4 docs (README, DEVELOPMENT_STATUS, ADR 0005) + real E2E render — inline — done (two real renders, 10 s each, 1080×1920 30 fps 15.0 s h264, separate folders, own palette + slogan in frames, cross-client 404, unscoped 422, Range 206, upload 201/409/traversal 422, forbidden slogan 422, README adapter command exit 0)
 - T5 independent verifier — delegated (high-risk: migration item 1, path isolation/upload item 2) — pending
 
 ## Log

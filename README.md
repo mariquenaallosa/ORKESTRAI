@@ -228,8 +228,9 @@ Tools are defined in code in `backend/app/tools.py`:
 
 An agent can use a tool only when its profile lists the tool and grants every
 permission the tool needs. Agents cannot run shell commands. The media tools
-work only inside a run directory under `backend/data/productions/`, take plain
-file names, refuse symbolic links, and never overwrite a file.
+work only inside a run directory under
+`backend/data/productions/<client_id>/<run_id>/`, take plain file names, refuse
+symbolic links, and never overwrite a file.
 
 In the copy-review workflow, each step loads its profile's skills. With
 Ollama, the skill instructions are added to the step's system prompt. After
@@ -246,12 +247,45 @@ continues without the statistics.
 The **Skills** page in the frontend lists the skills, the agents that use
 them, and their instructions as plain text.
 
+## Clients
+
+Each client has its own folder in `clients/<id>/`:
+
+- `client.yaml` holds the brand profile: name, activity, colors, fonts,
+  audience, tone, slogans, forbidden slogans, restrictions, and social
+  accounts. A profile is refused when one of its slogans matches a forbidden
+  slogan, ignoring case, accents, and punctuation.
+- `brand.md` is the brand guide for agents.
+- `assets/{logos,fonts,photos,videos,audio}/` holds the client's media. It is
+  not tracked by git.
+
+The id is lowercase letters, digits, and dashes, up to 40 characters. Aldisco
+is the first client. Its texts come from the master plan; its colors are the
+provisional ORKESTRAI palette until the brand's own colors are approved.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /clients` | List valid clients and report invalid profiles in `issues`. |
+| `GET /clients/{id}` | Read a client's profile and brand guide. |
+| `POST /clients` | Create a client. Returns `409` if the id exists. |
+| `PUT /clients/{id}` | Replace a client's profile and brand guide. The id cannot change. |
+| `GET /clients/{id}/assets` | List the client's assets with their kind and size. |
+| `POST /clients/{id}/assets/{kind}` | Upload one file as multipart field `file`. |
+
+Uploads accept only known extensions for each kind, up to 200 MB, and never
+replace an existing file: a second upload with the same name returns `409`.
+Client ids, asset kinds, and file names are checked before any path is built,
+and symbolic links are refused, so no request can reach another client's
+folder. The **Clients** page lists clients, edits or creates a profile, and
+lists and uploads assets.
+
 ## Render a reel
 
-The create-reel workflow renders a 15-second 1080×1920 Aldisco reel at 30 fps
-with [Remotion](https://www.remotion.dev), then checks it with FFprobe and
-saves a thumbnail with FFmpeg. The reel uses the title and subtitle you enter
-and the slogan "Lo viejo sí funciona.". It has no logo and no music.
+The create-reel workflow renders a 15-second 1080×1920 reel at 30 fps for a
+client with [Remotion](https://www.remotion.dev), then checks it with FFprobe
+and saves a thumbnail with FFmpeg. The reel uses the title and subtitle you
+enter, and the colors and first slogan of the client's profile. It has no logo
+and no music.
 
 Requirements:
 
@@ -272,28 +306,28 @@ Requirements:
   companies need a [company license](https://www.remotion.dev/license). The
   render passes no license key, so Remotion sends no usage data.
 
-From the **Creative** page, enter a title and an optional subtitle and select
-**Render reel**. The bar shows the progress Remotion reports. When the render
+From the **Creative** page, choose a client, enter a title and an optional
+subtitle, and select **Render reel**. The bar shows the progress Remotion reports. When the render
 finishes, the page shows the video, its thumbnail, and its technical data.
 
 Each run writes `reel.mp4` and `thumbnail.jpg` to
-`backend/data/productions/<run_id>/`. Only one render runs at a time; another
-request returns `409`. A render that takes more than 10 minutes is stopped.
+`backend/data/productions/<client_id>/<run_id>/`. Only one render runs at a
+time; another request returns `409`. A render that takes more than 10 minutes is stopped.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /workflows/create-reel/runs/background` | Start a render with `{"title": "...", "subtitle": "..."}`. Returns `202` and the `run_id`. |
-| `GET /workflows/create-reel/runs` | List finished reel runs. |
+| `POST /workflows/create-reel/runs/background` | Start a render with `{"client_id": "...", "title": "...", "subtitle": "..."}`. Returns `202` and the `run_id`, or `404` for an unknown client. |
+| `GET /workflows/create-reel/runs?client_id={id}` | List one client's finished reel runs. The `client_id` is required. |
 | `GET /workflows/create-reel/runs/{run_id}` | Read a finished run. Returns `404` while it is running. |
 | `GET /workflows/create-reel/runs/{run_id}/events` and `.../events/stream` | Read or stream the run's events, including `progress` events with a value from 0 to 1. |
 | `POST /workflows/create-reel/runs/{run_id}/cancel` | Stop the render. The run ends as `cancelled` and no partial video is kept. |
-| `GET /workflows/create-reel/runs/{run_id}/files/{name}` | Download `reel.mp4` or `thumbnail.jpg` once the run has finished. Any other name returns `404`. |
+| `GET /workflows/create-reel/runs/{run_id}/files/{name}?client_id={id}` | Download `reel.mp4` or `thumbnail.jpg` once the run has finished. Any other name, or another client's id, returns `404`. |
 
 To work on the composition, run `npm run studio` in `remotion-studio/`. To
 render without the backend, pipe a request to the adapter:
 
 ```sh
-echo '{"composition":"AldiscoReel","output":"'"$PWD"'/out/reel.mp4","props":{"title":"Aldisco","subtitle":""}}' | npm run --silent render
+echo '{"composition":"BrandReel","output":"'"$PWD"'/out/reel.mp4","props":{"title":"Aldisco","subtitle":"","slogan":"Lo viejo sí funciona.","colors":{"background":"#10141D","surface":"#1A2230","primary":"#8798FF","accent":"#61DAFB","text":"#E8EDF5","muted":"#94A3B8"}}}' | npm run --silent render
 ```
 
 The adapter writes one JSON event per line and exits with `0` when the video is
