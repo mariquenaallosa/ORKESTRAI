@@ -1,7 +1,9 @@
 """The create-reel workflow: render a client's brand reel, then verify it."""
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -37,6 +39,7 @@ from app.tools import (
 from app.workflow import (
     ToolUse,
     WorkflowRun,
+    WorkflowRunSummary,
     WorkflowStep,
     WorkflowStepEvent,
     workflow_status,
@@ -46,16 +49,93 @@ VIDEO_PRODUCER = "video-producer"
 RENDER_PROVIDER = "remotion"
 VIDEO_FILE = "reel.mp4"
 THUMBNAIL_FILE = "thumbnail.jpg"
-MEDIA_FILES = {VIDEO_FILE: "video/mp4", THUMBNAIL_FILE: "image/jpeg"}
 DURATION_TOLERANCE_SECONDS = 0.5
 
-CREATE_REEL = WorkflowDefinition(
-    id="create-reel",
-    tasks=(
-        TaskSpec(id="render", agent=VIDEO_PRODUCER),
-        TaskSpec(id="verify", agent=VIDEO_PRODUCER, depends_on=("render",)),
-    ),
-)
+
+@dataclass(frozen=True)
+class Production:
+    """One format of a run: its steps and the files they write."""
+
+    format_id: FormatId
+    render_step: str
+    verify_step: str
+    video: str
+    thumbnail: str
+
+
+def productions(formats: Sequence[FormatId]) -> list[Production]:
+    """A single format keeps the original step and file names."""
+    if len(formats) == 1:
+        return [Production(formats[0], "render", "verify", VIDEO_FILE, THUMBNAIL_FILE)]
+    return [
+        Production(
+            format_id,
+            f"render-{format_id}",
+            f"verify-{format_id}",
+            f"reel-{format_id}.mp4",
+            f"thumbnail-{format_id}.jpg",
+        )
+        for format_id in formats
+    ]
+
+
+def reel_definition(formats: Sequence[FormatId]) -> WorkflowDefinition:
+    """Render and verify each format in turn; a failed format skips only its check."""
+    return WorkflowDefinition(
+        id="create-reel",
+        tasks=tuple(
+            task
+            for production in productions(formats)
+            for task in (
+                TaskSpec(id=production.render_step, agent=VIDEO_PRODUCER),
+                TaskSpec(
+                    id=production.verify_step,
+                    agent=VIDEO_PRODUCER,
+                    depends_on=(production.render_step,),
+                ),
+            )
+        ),
+    )
+
+
+# Every file name a run can serve, with its media type.
+MEDIA_FILES = {
+    name: media_type
+    for production in productions([DEFAULT_FORMAT]) + productions(list(FORMATS))
+    for name, media_type in (
+        (production.video, "video/mp4"),
+        (production.thumbnail, "image/jpeg"),
+    )
+}
+
+# The single-format workflow, shown as the built-in graph.
+CREATE_REEL = reel_definition([DEFAULT_FORMAT])
+
+
+class ReelRunSummary(WorkflowRunSummary):
+    title: str
+    campaign: str
+    formats: list[str]
+
+
+def reel_summary(
+    run_id: UUID, status: str, provider: str, brief: str
+) -> ReelRunSummary:
+    """Summarize a finished run from its stored brief, old briefs included."""
+    try:
+        data = json.loads(brief)
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return ReelRunSummary(
+        run_id=run_id,
+        status=status,
+        provider=provider,
+        title=str(data.get("title", "")),
+        campaign=str(data.get("campaign", "")),
+        formats=[str(f) for f in data.get("formats", [DEFAULT_FORMAT])],
+    )
 
 
 class Renderer(Protocol):
@@ -67,6 +147,7 @@ class Renderer(Protocol):
         *,
         on_progress: Callable[[RenderProgress], None],
         cancellation: asyncio.Event | None = None,
+        format_id: FormatId = DEFAULT_FORMAT,
         public_files: Sequence[Path] = (),
     ) -> Awaitable[None]: ...
 
@@ -138,7 +219,13 @@ async def run_create_reel(
         raise ValueError("The brief belongs to another client.")
     catalog = catalog or get_catalog()
     profile = catalog.profiles[VIDEO_PRODUCER]
-    tool_uses: dict[str, list[ToolUse]] = {task.id: [] for task in CREATE_REEL.tasks}
+    definition = reel_definition(brief.formats)
+    by_step = {
+        step: production
+        for production in productions(brief.formats)
+        for step in (production.render_step, production.verify_step)
+    }
+    tool_uses: dict[str, list[ToolUse]] = {task.id: [] for task in definition.tasks}
 
     def emit(task_id: str, status: str, **details) -> None:
         record_event(
@@ -168,51 +255,56 @@ async def run_create_reel(
         )
         emit(task_id, "tool_completed", tool=tool_id)
 
-    async def render_video() -> str:
+    async def render_video(production: Production) -> str:
+        step = production.render_step
         try:
             authorize(profile, REMOTION_RENDER)
         except ToolDenied as denial:
-            record_denial("render", denial)
+            record_denial(step, denial)
             raise TaskError from denial
         output_dir.mkdir(parents=True, exist_ok=True)
         try:
             public_files = brief_assets(brief)
         except AssetRejected as error:
             # The asset was checked at start, so it changed during the run.
-            record_failure("render", REMOTION_RENDER.id)
+            record_failure(step, REMOTION_RENDER.id)
             raise TaskError from error
         if brief.music is not None:
-            await use_tool(
-                "render",
-                "normalize_audio",
-                {
-                    "client_id": brief.client_id,
-                    "file": brief.music.file,
-                    "directory": str(output_dir),
-                    "output": MUSIC_FILE,
-                    "duration_seconds": brief.duration_seconds,
-                },
-            )
-            public_files.append(output_dir / MUSIC_FILE)
+            music = output_dir / MUSIC_FILE
+            # Normalized once; later formats reuse the same track.
+            if not music.exists():
+                await use_tool(
+                    step,
+                    "normalize_audio",
+                    {
+                        "client_id": brief.client_id,
+                        "file": brief.music.file,
+                        "directory": str(output_dir),
+                        "output": MUSIC_FILE,
+                        "duration_seconds": brief.duration_seconds,
+                    },
+                )
+            public_files.append(music)
         try:
             await render(
                 brief,
                 client_brand(client),
-                output_dir / VIDEO_FILE,
+                output_dir / production.video,
                 on_progress=lambda update: emit(
-                    "render", "progress", progress=update.progress
+                    step, "progress", progress=update.progress
                 ),
                 cancellation=cancellation,
+                format_id=production.format_id,
                 public_files=public_files,
             )
         except RenderCancelled:
             # The executor reports the step as cancelled.
             return ""
         except RenderError as error:
-            record_failure("render", REMOTION_RENDER.id)
+            record_failure(step, REMOTION_RENDER.id)
             raise TaskError from error
-        record_success("render", REMOTION_RENDER.id, RenderOutput(file=VIDEO_FILE))
-        return VIDEO_FILE
+        record_success(step, REMOTION_RENDER.id, RenderOutput(file=production.video))
+        return production.video
 
     async def use_tool(task_id: str, tool_id: str, payload: dict) -> BaseModel:
         try:
@@ -226,34 +318,40 @@ async def run_create_reel(
         record_success(task_id, tool_id, output)
         return output
 
-    async def verify_video() -> str:
+    async def verify_video(production: Production) -> str:
+        step = production.verify_step
         directory = str(output_dir)
         info = await use_tool(
-            "verify", "probe_media", {"directory": directory, "file": VIDEO_FILE}
+            step, "probe_media", {"directory": directory, "file": production.video}
         )
         assert isinstance(info, MediaInfo)
-        if not matches_expected_format(info, brief):
+        if not matches_expected_format(info, brief, production.format_id):
             raise TaskError(f"Unexpected video format: {describe(info)}.")
         if brief.music is not None and info.audio_codec is None:
             raise TaskError("The video has no audio track.")
         await use_tool(
-            "verify",
+            step,
             "make_thumbnail",
-            {"directory": directory, "video": VIDEO_FILE, "thumbnail": THUMBNAIL_FILE},
+            {
+                "directory": directory,
+                "video": production.video,
+                "thumbnail": production.thumbnail,
+            },
         )
         return describe(info)
 
     async def produce(context: TaskContext) -> str:
-        if context.task_id == "render":
-            return await render_video()
-        return await verify_video()
+        production = by_step[context.task_id]
+        if context.task_id == production.render_step:
+            return await render_video(production)
+        return await verify_video(production)
 
     def cancelled() -> bool:
         return cancellation is not None and cancellation.is_set()
 
     router = Router({VIDEO_PRODUCER: produce})
     results = await execute_plan(
-        build_plan(CREATE_REEL, router.agents),
+        build_plan(definition, router.agents),
         router,
         input=brief.stored(),
         on_status=emit,

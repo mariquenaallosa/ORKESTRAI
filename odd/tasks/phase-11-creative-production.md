@@ -24,7 +24,7 @@ No new dependencies. Out of scope: Faster-Whisper, video import/cutting, transit
 - [x] T1 S1,S5 — templates and formats in adapter and backend brief (inline) — 836d25f — RED observed in remotion-studio (missing videoConfig export); backend tests written alongside
 - [x] T2 S2,S3 — logo, lower third, subtitles (inline) — RED observed (adapter: 2 failing; backend: missing app.captions)
 - [x] T3 S4 — audio and normalization (inline) — RED observed (adapter 4 failing; backend 8 failing)
-- [ ] T4 S6 — multiple formats per run and campaigns (inline)
+- [x] T4 S6 — multiple formats per run and campaigns (inline) — RED observed (4 failing)
 - [ ] T5 S7,S8 — preview and frontend (inline)
 - [ ] T6 S9 — docs (README, DEVELOPMENT_STATUS, ADR 0008), full checks, independent verifier (items 3 render contract, 6 media)
 
@@ -35,3 +35,4 @@ Route evidence: units depend on each other (backend on adapter protocol, fronten
 - L1 (2026-12-28) User approved the proposal "¿Aprobás la Fase 11 así, dejando Faster-Whisper para más adelante?" with: "si"
 - L2 T1 assessed: risk medium, review_due false (under_budget), pending boundary 5bc8348. Lower third rendered as its own template; the logo is an overlay on every template, with captions placed between record and title in BrandReel so they never cover the slogan. Real renders of all three templates in 9x16, 4x5, 1x1 and 16x9 checked with FFprobe and frame captures (scratchpad only).
 - L3 T2 adb1d81 assessed medium/under_budget. T3: music normalized by `normalize_audio` into the run folder (`music.wav`, trimmed to the video length, loudnorm I=-14 TP=-1.5 LRA=11, PCM WAV), copied into the per-render public folder; `probe_media` now reports `audio_codec` (ToolUse output values may be null; frontend type widened). Real adapter render with music checked: AAC stream present, fade-in measured (-42.6 dB first 0.3 s vs -26 dB mid).
+- L4 T3 4081e6f assessed medium/under_budget. T4: a single format keeps steps `render`/`verify` and files `reel.mp4`/`thumbnail.jpg` (old runs and the built-in graph unchanged); several formats use `render-<f>`/`verify-<f>` and `reel-<f>.mp4`/`thumbnail-<f>.jpg`, declared in order so the executor runs them one after another; a failed format skips only its own check. The reel list adds title, campaign and formats read from the stored brief (defaults for old briefs).

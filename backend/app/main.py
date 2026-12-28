@@ -41,7 +41,14 @@ from app.events import EventBus
 from app.generic_workflow import GraphRun, run_graph
 from app.ollama import OllamaError
 from app.profiles import AgentProfile, ProfileError
-from app.reel import CREATE_REEL, MEDIA_FILES, brief_assets, run_create_reel
+from app.reel import (
+    CREATE_REEL,
+    MEDIA_FILES,
+    ReelRunSummary,
+    brief_assets,
+    reel_summary,
+    run_create_reel,
+)
 from app.render import ReelBrief
 from app.skills import SKILL_NAME_PATTERN, Skill, SkillIssue
 from app.tools import TOOLS
@@ -745,10 +752,10 @@ async def start_reel_run(
 
 
 @app.get(REELS)
-async def list_reel_runs(client_id: ClientQuery) -> list[WorkflowRunSummary]:
+async def list_reel_runs(client_id: ClientQuery) -> list[ReelRunSummary]:
     # Reels are listed per client only, so no client sees another's runs.
     return [
-        WorkflowRunSummary(run_id=run.run_id, status=run.status, provider=run.provider)
+        reel_summary(run.run_id, run.status, run.provider, run.brief)
         for run in storage.list_finished_runs(database(), CREATE_REEL.id, client_id)
     ]
 

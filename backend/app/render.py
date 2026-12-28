@@ -123,11 +123,19 @@ class ReelBrief(BaseModel):
     logo: LogoName | None = None
     captions: Annotated[list[Caption], Field(max_length=MAX_CAPTIONS)] = []
     music: Music | None = None
+    # Every format is rendered in the same run, in this order.
+    formats: Annotated[list[FormatId], Field(min_length=1, max_length=4)] = [
+        DEFAULT_FORMAT
+    ]
+    # Groups productions on the Creative page.
+    campaign: _text(60) = ""
 
     @model_validator(mode="after")
     def _template_fields(self) -> "ReelBrief":
         if self.template == "LowerThird" and not self.name:
             raise ValueError("A lower third needs a name.")
+        if len(set(self.formats)) != len(self.formats):
+            raise ValueError("Each format can be chosen once.")
         if error := caption_order_error(self.captions, self.duration_seconds):
             raise ValueError(error)
         return self

@@ -490,7 +490,14 @@ def test_create_reel_renders_verifies_and_serves_the_files(fake_renderer, produc
     assert unknown.status_code == 404
     assert traversal.status_code == 404
     assert listed.json() == [
-        {"run_id": run_id, "status": "completed", "provider": "remotion"}
+        {
+            "run_id": run_id,
+            "status": "completed",
+            "provider": "remotion",
+            "title": "Aldisco Summer Session",
+            "campaign": "",
+            "formats": ["9x16"],
+        }
     ]
     assert json.loads(saved_run(UUID(run_id)).brief) == {
         "client_id": "aldisco",
@@ -989,6 +996,128 @@ def test_verification_fails_when_music_is_missing_from_the_video(
     run = asyncio.run(go())
     assert run["status"] == "failed"
     assert run["steps"][1]["status"] == "failed"
+
+
+def test_one_run_renders_every_format_in_sequence(
+    fake_renderer, tmp_path, monkeypatch, productions, clients_dir
+):
+    square = make_video(tmp_path / "square.mp4", "1080x1080", 15, audio=True)
+    vertical = make_video(tmp_path / "vertical.mp4", "1080x1920", 15, audio=True)
+    sources = {"9x16": vertical, "1x1": square}
+    make_tone(clients_dir / "aldisco" / "assets" / "audio" / "song.wav", 20)
+    requests: list[dict] = []
+    original = render.render_request
+
+    def spy(brief, brand, output, format_id, public_dir=None):
+        request = original(brief, brand, output, format_id, public_dir)
+        requests.append(request)
+        monkeypatch.setenv("FAKE_REEL_SOURCE", str(sources[format_id]))
+        return request
+
+    monkeypatch.setattr(render, "render_request", spy)
+
+    async def go():
+        async with client() as http:
+            accepted = await http.post(
+                f"{REELS}/background",
+                json={
+                    "client_id": "aldisco",
+                    "title": "Summer",
+                    "campaign": " Verano 2027 ",
+                    "formats": ["9x16", "1x1"],
+                    "music": {"file": "song.wav", "rights_confirmation": RIGHTS},
+                },
+            )
+            run_id = accepted.json()["run_id"]
+            files = f"{REELS}/{run_id}/files"
+            return (
+                run_id,
+                (await http.get(f"{REELS}/{run_id}")).json(),
+                await http.get(f"{files}/reel-1x1.mp4{ALDISCO}"),
+                await http.get(f"{files}/thumbnail-9x16.jpg{ALDISCO}"),
+                await http.get(f"{files}/reel.mp4{ALDISCO}"),
+                (await http.get(REELS + ALDISCO)).json(),
+            )
+
+    run_id, run, square_file, thumbnail, plain, listed = asyncio.run(go())
+    assert run["status"] == "completed"
+    assert [step["agent"] for step in run["steps"]] == [
+        "render-9x16",
+        "verify-9x16",
+        "render-1x1",
+        "verify-1x1",
+    ]
+    assert run["steps"][1]["output"] == "1080×1920, 30 fps, 15.0 s, h264"
+    assert run["steps"][3]["output"] == "1080×1080, 30 fps, 15.0 s, h264"
+    assert [r["format"] for r in requests] == ["9x16", "1x1"]
+    assert [Path(r["output"]).name for r in requests] == [
+        "reel-9x16.mp4",
+        "reel-1x1.mp4",
+    ]
+    # The track is normalized once and used by every format.
+    tools_used = [t["tool"] for step in run["steps"] for t in step["tools"]]
+    assert tools_used.count("normalize_audio") == 1
+    assert square_file.status_code == 200
+    assert thumbnail.headers["content-type"] == "image/jpeg"
+    assert plain.status_code == 404
+    folder = productions / "aldisco" / run_id
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "music.wav",
+        "reel-1x1.mp4",
+        "reel-9x16.mp4",
+        "thumbnail-1x1.jpg",
+        "thumbnail-9x16.jpg",
+    ]
+    assert listed[0]["campaign"] == "Verano 2027"
+    assert listed[0]["formats"] == ["9x16", "1x1"]
+
+
+def test_a_failed_format_does_not_stop_the_others(fake_renderer, tmp_path, monkeypatch):
+    square = make_video(tmp_path / "square.mp4", "1080x1080", 15)
+    original = render.render_request
+
+    def spy(brief, brand, output, format_id, public_dir=None):
+        # The vertical render gets a square video, so its verification fails.
+        monkeypatch.setenv("FAKE_REEL_SOURCE", str(square))
+        return original(brief, brand, output, format_id, public_dir)
+
+    monkeypatch.setattr(render, "render_request", spy)
+
+    async def go():
+        async with client() as http:
+            accepted = await http.post(
+                f"{REELS}/background",
+                json={"client_id": "aldisco", "title": "A", "formats": ["9x16", "1x1"]},
+            )
+            return (await http.get(f"{REELS}/{accepted.json()['run_id']}")).json()
+
+    run = asyncio.run(go())
+    assert run["status"] == "failed"
+    assert [(s["agent"], s["status"]) for s in run["steps"]] == [
+        ("render-9x16", "completed"),
+        ("verify-9x16", "failed"),
+        ("render-1x1", "completed"),
+        ("verify-1x1", "completed"),
+    ]
+
+
+def test_formats_and_campaign_are_validated():
+    async def go():
+        async with client() as http:
+            post = lambda body: http.post(
+                f"{REELS}/background",
+                json={"client_id": "aldisco", "title": "A", **body},
+            )
+            return [
+                await post({"formats": []}),
+                await post({"formats": ["9x16", "9x16"]}),
+                await post({"formats": ["2x1"]}),
+                await post({"campaign": "x" * 61}),
+            ]
+
+    responses = asyncio.run(go())
+    assert [r.status_code for r in responses] == [422] * 4
+    assert "Each format can be chosen once." in responses[1].text
 
 
 def test_workflows_do_not_share_runs(fake_renderer, monkeypatch):

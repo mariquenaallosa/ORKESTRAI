@@ -72,6 +72,7 @@ def list_finished_runs(
         workflow_runs.c.run_id,
         workflow_runs.c.status,
         workflow_runs.c.provider,
+        workflow_runs.c.brief,
     ).where(
         workflow_runs.c.status.in_(FINISHED_RUN_STATUSES),
         workflow_runs.c.workflow_id == workflow_id,
