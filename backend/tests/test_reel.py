@@ -892,6 +892,44 @@ def test_normalize_audio_writes_a_new_file_at_minus_14_lufs(run_dir, clients_dir
             )
 
 
+def test_normalize_audio_only_writes_into_the_same_clients_run(
+    run_dir, clients_dir, productions
+):
+    make_tone(clients_dir / "other" / "assets" / "audio" / "song.wav", 5)
+    # A complete second client, so only the client/run mismatch can refuse it.
+    shutil.copyfile(
+        clients_dir / "aldisco" / "client.yaml", clients_dir / "other" / "client.yaml"
+    )
+    with pytest.raises(ToolFailed):
+        asyncio.run(
+            invoke_tool(
+                AUDIO_PROFILE,
+                "normalize_audio",
+                {
+                    "client_id": "other",
+                    "file": "song.wav",
+                    "directory": str(run_dir),
+                    "output": "music.wav",
+                    "duration_seconds": 5,
+                },
+            )
+        )
+    assert not (run_dir / "music.wav").exists()
+
+
+def test_reel_summary_tolerates_unexpected_stored_formats():
+    from app.reel import reel_summary
+
+    run_id = uuid4()
+    for brief in (
+        '{"title": "A", "formats": null}',
+        '{"title": "A", "formats": "1x1"}',
+    ):
+        summary = reel_summary(run_id, "completed", "remotion", brief)
+        assert summary.formats == ["9x16"]
+    assert reel_summary(run_id, "failed", "remotion", "[]").title == ""
+
+
 AUDIO_PROFILE = AgentProfile(
     id="audio",
     name="Audio",

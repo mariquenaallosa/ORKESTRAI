@@ -55,6 +55,18 @@ def test_parse_srt_reports_clear_errors(text, message):
     assert str(error.value) == message
 
 
+def test_parse_srt_strips_tags_quickly_even_from_hostile_text():
+    import time
+
+    hostile = "<a" * 40_000
+    started = time.monotonic()
+    with pytest.raises(CaptionError):
+        parse_srt(f"1\n00:00:00,000 --> 00:00:01,000\n{hostile}\n")
+    assert time.monotonic() - started < 0.5
+    text = '1\n00:00:00,000 --> 00:00:01,000\n<font color="#fff">Hola</font>\n'
+    assert parse_srt(text)[0].text == "Hola"
+
+
 def test_parse_srt_limits_the_number_of_captions():
     blocks = [
         f"{i + 1}\n00:00:{i // 10:02d},{(i % 10) * 100:03d} --> "

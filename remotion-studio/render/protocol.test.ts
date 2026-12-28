@@ -223,6 +223,32 @@ test('parseRequest rejects invalid still previews', () => {
   }
 })
 
+test('text limits count characters like the backend, not UTF-16 units', () => {
+  const emoji = '\u{1F600}'
+  const request = parseRequest(
+    JSON.stringify({
+      ...valid,
+      props: {
+        ...valid.props,
+        title: emoji.repeat(TITLE_MAX_LENGTH),
+        captions: [{ start: 0, end: 1, text: emoji.repeat(120) }],
+      },
+    }),
+  )
+  assert.ok(request.composition === 'BrandReel')
+  assert.equal([...request.props.title].length, TITLE_MAX_LENGTH)
+  assert.throws(
+    () =>
+      parseRequest(
+        JSON.stringify({
+          ...valid,
+          props: { ...valid.props, title: emoji.repeat(TITLE_MAX_LENGTH + 1) },
+        }),
+      ),
+    /title must have 1 to 60 characters/,
+  )
+})
+
 test('parseRequest rejects invalid requests', () => {
   const cases: [unknown, RegExp][] = [
     ['not json', /not valid JSON/],

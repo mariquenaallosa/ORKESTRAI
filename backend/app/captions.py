@@ -12,7 +12,8 @@ TIME_LINE = re.compile(
     r"^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})"
 )
 # Formatting tags such as <i> or <font color="..."> would be burned in as text.
-TAG = re.compile(r"</?[A-Za-z][^>]*>")
+# Bounded and stopping at "<", so hostile text cannot make it backtrack.
+TAG = re.compile(r"</?[A-Za-z][^<>]{0,200}>")
 
 
 class CaptionError(ValueError):

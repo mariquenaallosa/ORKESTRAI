@@ -108,7 +108,9 @@ function boundedText(value: unknown, field: string, min: number, max: number): s
     throw new InvalidRequest(`${field} must be a string.`)
   }
   const text = value.trim()
-  if (text.length < min || text.length > max) {
+  // Count characters (code points) as the backend does, so an emoji counts once.
+  const length = [...text].length
+  if (length < min || length > max) {
     throw new InvalidRequest(`${field} must have ${min} to ${max} characters.`)
   }
   return text

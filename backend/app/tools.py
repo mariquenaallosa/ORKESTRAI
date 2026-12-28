@@ -264,6 +264,9 @@ def normalize_audio(request: NormalizeAudioInput) -> NormalizeAudioOutput:
     except (AssetRejected, LookupError) as exc:
         raise ToolRunError("The audio asset does not exist.") from exc
     output = _media_path(request.directory, request.output)
+    # The run folder is PRODUCTIONS_DIR/<client_id>/<run_id>/; never mix clients.
+    if output.parent.parent.name != request.client_id:
+        raise ToolRunError("The run belongs to another client.")
     if output.exists():
         raise ToolRunError("The normalized audio already exists.")
     _run(

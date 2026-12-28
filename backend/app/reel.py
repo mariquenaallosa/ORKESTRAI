@@ -134,7 +134,9 @@ def reel_summary(
         provider=provider,
         title=str(data.get("title", "")),
         campaign=str(data.get("campaign", "")),
-        formats=[str(f) for f in data.get("formats", [DEFAULT_FORMAT])],
+        formats=[str(f) for f in formats]
+        if isinstance(formats := data.get("formats"), list) and formats
+        else [DEFAULT_FORMAT],
     )
 
 
