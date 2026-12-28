@@ -1,9 +1,13 @@
+import shutil
+
 import pytest
 from sqlalchemy import select
 
-from app import catalog, main, storage, tools
+from app import catalog, clients, main, storage, tools
 from app.database import dispose_engines
 from app.models import workflow_events, workflow_runs
+
+REPO_CLIENTS = clients.CLIENTS_DIR
 
 
 @pytest.fixture(autouse=True)
@@ -57,3 +61,16 @@ def all_saved_run_ids():
                 select(workflow_runs.c.run_id).order_by(workflow_runs.c.run_id)
             ).scalars()
         )
+
+
+@pytest.fixture(autouse=True)
+def clients_dir(tmp_path_factory, monkeypatch):
+    """A copy of the repository clients, so tests never write to clients/."""
+    path = tmp_path_factory.mktemp("clients")
+    for profile in REPO_CLIENTS.glob("*/client.yaml"):
+        folder = path / profile.parent.name
+        folder.mkdir()
+        for name in (clients.PROFILE_FILE, clients.BRAND_FILE):
+            shutil.copyfile(profile.parent / name, folder / name)
+    monkeypatch.setattr(clients, "CLIENTS_DIR", path)
+    return path

@@ -7,3 +7,6 @@ __pycache__/
 !/backend/.env.example
 
 /backend/data/
+
+# Client assets are user media, kept out of git.
+/clients/*/assets/

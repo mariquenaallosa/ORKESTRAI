@@ -8,13 +8,20 @@ from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Response
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    Header,
+    HTTPException,
+    Response,
+    UploadFile,
+)
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import storage, tools
+from app import clients, storage, tools
 from app.agents import registered_agents
 from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -119,6 +126,87 @@ async def list_tools() -> list[dict[str, Any]]:
 @app.get("/agent-profiles")
 async def list_agent_profiles() -> list[AgentProfile]:
     return list(get_catalog().profiles.values())
+
+
+# --- clients -----------------------------------------------------------------
+
+CLIENT_NOT_FOUND = {404: {"description": "Client not found"}}
+
+
+def client_or_404(client_id: str) -> clients.Client:
+    try:
+        return clients.get_client(client_id)
+    except clients.ClientNotFound as exc:
+        raise HTTPException(status_code=404, detail="Client not found.") from exc
+
+
+@app.get("/clients")
+def list_clients() -> clients.ClientList:
+    return clients.list_clients()
+
+
+@app.get("/clients/{client_id}", responses=CLIENT_NOT_FOUND)
+def get_client(client_id: str) -> clients.Client:
+    return client_or_404(client_id)
+
+
+@app.post(
+    "/clients",
+    status_code=201,
+    responses={409: {"description": "Client already exists"}},
+)
+def create_client(request: clients.Client) -> clients.Client:
+    try:
+        return clients.create_client(request)
+    except clients.ClientExists as exc:
+        raise HTTPException(status_code=409, detail="Client already exists.") from exc
+    except clients.ClientNotFound as exc:
+        raise HTTPException(status_code=422, detail="Invalid client id.") from exc
+
+
+@app.put(
+    "/clients/{client_id}",
+    responses={**CLIENT_NOT_FOUND, 422: {"description": "Invalid client"}},
+)
+def update_client(client_id: str, request: clients.Client) -> clients.Client:
+    if request.id != client_id:
+        raise HTTPException(status_code=422, detail="The client id cannot change.")
+    try:
+        return clients.update_client(request)
+    except clients.ClientNotFound as exc:
+        raise HTTPException(status_code=404, detail="Client not found.") from exc
+
+
+@app.get("/clients/{client_id}/assets", responses=CLIENT_NOT_FOUND)
+def list_client_assets(client_id: str) -> list[clients.Asset]:
+    client_or_404(client_id)
+    return clients.list_assets(client_id)
+
+
+@app.post(
+    "/clients/{client_id}/assets/{kind}",
+    status_code=201,
+    responses={
+        **CLIENT_NOT_FOUND,
+        409: {"description": "Asset already exists"},
+        413: {"description": "Asset too large"},
+        422: {"description": "Asset rejected"},
+    },
+)
+def upload_client_asset(client_id: str, kind: str, file: UploadFile) -> clients.Asset:
+    client_or_404(client_id)
+    if kind not in clients.ASSET_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown asset kind.")
+    try:
+        return clients.save_asset(client_id, kind, file.filename or "", file.file)
+    except clients.AssetRejected as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except clients.AssetExists as exc:
+        raise HTTPException(
+            status_code=409, detail="An asset with that name already exists."
+        ) from exc
+    except clients.AssetTooLarge as exc:
+        raise HTTPException(status_code=413, detail="The asset is too large.") from exc
 
 
 @app.post(f"/agents/{COPYWRITER_ID}/runs", status_code=201)

@@ -1,0 +1,43 @@
+# Aldisco, the first test client (master plan §25). Texts are quoted verbatim.
+id: aldisco
+name: Aldisco
+activity:
+  - Radio.
+  - Streaming.
+  - Cultura musical.
+  - Cultura vinilo.
+  - Sesiones de DJs.
+  - Producción audiovisual.
+# Provisional: §25 defines no Aldisco colors, so these are the ORKESTRAI
+# interface palette from master plan §27. Replace them once the brand's
+# colors are approved.
+colors:
+  background: '#10141D'
+  surface: '#1A2230'
+  primary: '#8798FF'
+  accent: '#61DAFB'
+  text: '#E8EDF5'
+  muted: '#94A3B8'
+fonts: []
+audience: []
+tone:
+  - Retro y moderna.
+  - Profesional.
+  - Musical.
+  - Cultura DJ.
+  - Bandejas y discos.
+  - Estética audiovisual consistente.
+slogans:
+  - Lo viejo sí funciona.
+  - Cultura vinilo. Cultura Aldisco.
+forbidden_slogans:
+  - Más música. Menos ruido
+restrictions:
+  - No utilizar el eslogan «Más música. Menos ruido».
+  - No afirmar que una sesión es 100 % vinilo si utiliza Phase u otro sistema digital.
+  - No modificar logos sin autorización.
+  - Mantener rasgos naturales de las personas.
+  - Evitar esquinas redondeadas en flyers.
+  - No inventar fechas ni artistas.
+  - Verificar derechos de utilización de música y material audiovisual.
+social: []
