@@ -156,3 +156,23 @@ Not included yet: authentication, so isolation is between requests that name
 a client, not between users; deleting clients or assets; using assets such as
 logos or fonts in renders; per-client credentials and social accounts beyond
 their handles.
+
+## Phase 9: Agent administration
+
+Agent profiles gain a description, instructions, provider, model, limits,
+status, and version; the three existing profiles load unchanged. The API
+creates, reads, edits, and duplicates agents and lists their versions. Each
+save archives the previous file in `backend/config/agents/history/<id>/`,
+checks the edited version against the saved one, validates skills, tools, and
+permissions, and reloads the catalog without a restart. A workflow agent
+cannot be disabled.
+
+Copy-review now calls each step's own provider with its model, instructions,
+and timeout; `ORKESTRAI_PROVIDER=ollama` remains a global override. Teams group
+existing agents in `backend/config/teams/`. The frontend adds an Agents page
+with the editor, version history, duplication, and teams. See
+[ADR 0006](adr/0006-agent-administration.md).
+
+Not included yet: applying retries, deleting agents or teams, restoring an old
+version from the UI, running a team, listing models installed in Ollama, wiring
+new agents into workflows, and authentication for configuration changes.

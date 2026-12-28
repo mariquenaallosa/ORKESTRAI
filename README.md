@@ -87,8 +87,10 @@ The adapter does not call a model, use credentials, or send data externally.
 ## Use the local Ollama provider
 
 Start Ollama on the same machine and check that `ollama list` includes
-`llama3.2:3b`. This adapter only targets that model at
-`http://127.0.0.1:11434`; it does not pull models or require an API key.
+`llama3.2:3b`, the default model. An agent profile can name another model
+(see [Agents and teams](#agents-and-teams)); pull it with Ollama first. The
+adapter only calls `http://127.0.0.1:11434`; it does not pull models or require
+an API key.
 
 From `backend/`, copy the tracked example to a local `.env` if you do not
 already have one, then start the API:
@@ -213,9 +215,9 @@ agent that develops ORKESTRAI and are not loaded.
 Agent profiles live in `backend/config/agents/`, one YAML file per agent named
 after its `id`. Each profile lists its `skills`, its `tools`, and its
 `permissions`. The server refuses to start when a profile has unknown fields,
-assigns a skill or tool that does not exist, or is missing for a workflow
-agent. Restart the server after
-editing skills or profiles.
+assigns a skill, tool, or permission that does not exist, or is missing or
+disabled for a workflow agent. Profiles saved through the API take effect
+immediately; restart the server after editing skills or profile files by hand.
 
 Tools are defined in code in `backend/app/tools.py`:
 
@@ -246,6 +248,45 @@ continues without the statistics.
 
 The **Skills** page in the frontend lists the skills, the agents that use
 them, and their instructions as plain text.
+
+## Agents and teams
+
+A profile can also set a `description`, `instructions` added to the agent's
+system prompt, a `provider` (`simulated` or `ollama`), a `model` (empty uses
+the provider's default), `limits` (`max_retries` from 0 to 5 and
+`timeout_seconds` from 1 to 3600), a `status` (`active` or `disabled`), and a
+`version`. Profiles without these fields keep their previous behavior.
+
+In copy-review, the copywriter and the reviewer each call their own provider
+with their own model, instructions, and timeout. `ORKESTRAI_PROVIDER=ollama`
+still switches every agent to Ollama. A run whose steps use different
+providers reports `mixed`. Retries are saved but not applied yet, and the
+single-agent `POST /agents/copywriter/runs` endpoint still uses the default
+model.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /agent-profiles/{id}` | Read one agent. |
+| `POST /agent-profiles` | Create an agent at version 1. Returns `409` if the id exists. |
+| `PUT /agent-profiles/{id}` | Save a new version. Send the `version` you loaded; returns `409` if it changed. |
+| `POST /agent-profiles/{id}/duplicate` | Copy an agent to a new `id`, with an optional `name`. |
+| `GET /agent-profiles/{id}/versions` | List archived versions, oldest first. |
+| `GET /workflow-agents` | List the agents each workflow runs. |
+| `GET /teams` | List teams and report invalid team files in `issues`. |
+| `GET /teams/{id}` | Read one team. |
+| `POST /teams` | Create a team of existing agents. |
+| `PUT /teams/{id}` | Replace a team. The id cannot change. |
+
+Each save archives the previous file as
+`backend/config/agents/history/<id>/v<N>.yaml` and reloads the catalog. Unknown
+skills, tools, or permissions return `422` and leave the file unchanged. An
+agent that a workflow runs cannot be disabled (`409`). A new agent is
+configuration only until a workflow uses it. Teams live in
+`backend/config/teams/<id>.yaml`; they group agents and do not run.
+
+Anyone who can reach the API can change which tools an agent may use, so keep
+the server on loopback. The **Agents** page edits, creates, and duplicates
+agents, shows their version history, and manages teams.
 
 ## Clients
 
