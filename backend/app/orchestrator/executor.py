@@ -42,6 +42,7 @@ async def execute_plan(
 
         handler = router.route(task)
         context = TaskContext(
+            task_id=task.id,
             input=input,
             outputs={
                 dependency: results[dependency].output or ""

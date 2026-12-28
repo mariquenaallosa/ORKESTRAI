@@ -100,3 +100,31 @@ event columns; existing runs and events are kept. See
 The API adds `/skills`, `/skills/{id}`, `/tools`, and `/agent-profiles`, and the
 frontend adds a Skills page. External skills, MCP servers, model-driven tool
 calling, and editing profiles from the UI are not supported yet.
+
+## Phase 7: Audiovisual production
+
+`remotion-studio/` holds a Remotion 4 project with the `AldiscoReel`
+composition: 1080×1920, 30 fps, 15 seconds, with a title, a subtitle, an
+animated record, and the slogan "Lo viejo sí funciona.". It has no logo and no
+music. A Node render adapter reads a JSON request on stdin, renders with
+`@remotion/renderer`, and writes JSON Lines events with Remotion's real
+progress. It can be cancelled with `SIGTERM`.
+
+The backend starts the adapter from a fixed argument list, never through a
+shell, follows its events, and stops it on cancellation or after 10 minutes.
+Only one render runs at a time. The `create-reel` workflow has a `render` step
+and a `verify` step, both run by the `video-producer` agent with the
+`aldisco-reel` skill. `verify` checks the format with the new `probe_media`
+tool (FFprobe) and saves a thumbnail with `make_thumbnail` (FFmpeg). Migration
+`0003` stores progress on events. Videos are saved under
+`backend/data/productions/<run_id>/` and served only by known file name. See
+[ADR 0004](adr/0004-video-rendering.md).
+
+The frontend adds a Creative page with a progress bar, the event list, the
+video preview, the thumbnail, and the technical data. The first real render
+took about 26 seconds on a 16-core machine once Chrome Headless Shell was
+downloaded.
+
+Not included yet: remocn, which could not be found on npm; the Remotion Player
+in the panel; other formats; subtitles and Whisper; audio; and the Aldisco
+logo.

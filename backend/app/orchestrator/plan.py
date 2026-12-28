@@ -43,6 +43,8 @@ class Plan(BaseModel):
 class TaskContext:
     input: str
     outputs: Mapping[str, str]
+    # Lets one agent's handler tell its tasks apart.
+    task_id: str = ""
 
 
 @dataclass(frozen=True)

@@ -34,7 +34,8 @@ npm run dev
 Open [the dashboard](http://127.0.0.1:5173). The Vite server listens on
 loopback only and forwards `/api/*` requests to the backend at
 `http://127.0.0.1:8000`. Use **Control Center** to start a copy-review run,
-watch its events, cancel it, and read the result.
+watch its events, cancel it, and read the result. Use **Creative** to render a
+reel (see [Render a reel](#render-a-reel)).
 
 The first `npm ci` downloads packages from the npm registry.
 
@@ -55,6 +56,13 @@ npm run lint
 npm run typecheck
 npm test
 npm run build
+```
+
+From `remotion-studio/`:
+
+```sh
+npm run typecheck
+npm test
 ```
 
 See [development status](docs/DEVELOPMENT_STATUS.md) for the current scope.
@@ -209,11 +217,19 @@ assigns a skill or tool that does not exist, or is missing for a workflow
 agent. Restart the server after
 editing skills or profiles.
 
-Tools are defined in code in `backend/app/tools.py`. The only tool is
-`text_stats`, which counts words, characters, and lines and needs the
-`analyze_text` permission. An agent can use a tool only when its profile lists
-the tool and grants every permission the tool needs. Agents cannot run shell
-commands.
+Tools are defined in code in `backend/app/tools.py`:
+
+| Tool | What it does | Permissions |
+| --- | --- | --- |
+| `text_stats` | Counts words, characters, and lines. | `analyze_text` |
+| `remotion_render` | Renders the reel with Remotion. It runs only through the create-reel workflow. | `render_video` |
+| `probe_media` | Reads a video's size, frame rate, duration, and codec with FFprobe. | `read_media` |
+| `make_thumbnail` | Saves one frame of a video as a JPEG with FFmpeg. | `read_media`, `write_media` |
+
+An agent can use a tool only when its profile lists the tool and grants every
+permission the tool needs. Agents cannot run shell commands. The media tools
+work only inside a run directory under `backend/data/productions/`, take plain
+file names, refuse symbolic links, and never overwrite a file.
 
 In the copy-review workflow, each step loads its profile's skills. With
 Ollama, the skill instructions are added to the step's system prompt. After
@@ -229,3 +245,57 @@ continues without the statistics.
 
 The **Skills** page in the frontend lists the skills, the agents that use
 them, and their instructions as plain text.
+
+## Render a reel
+
+The create-reel workflow renders a 15-second 1080×1920 Aldisco reel at 30 fps
+with [Remotion](https://www.remotion.dev), then checks it with FFprobe and
+saves a thumbnail with FFmpeg. The reel uses the title and subtitle you enter
+and the slogan "Lo viejo sí funciona.". It has no logo and no music.
+
+Requirements:
+
+- FFmpeg and FFprobe on the `PATH`.
+- Node.js and the packages in `remotion-studio/`:
+
+  ```sh
+  cd remotion-studio
+  npm ci
+  ```
+
+  The first render downloads Chrome Headless Shell into
+  `remotion-studio/node_modules/.remotion/` (about 240 MB on disk). Later
+  renders work offline.
+
+- A Remotion license that covers your use. Remotion is free for individuals,
+  companies with up to three employees, non-profits, and evaluation; other
+  companies need a [company license](https://www.remotion.dev/license). The
+  render passes no license key, so Remotion sends no usage data.
+
+From the **Creative** page, enter a title and an optional subtitle and select
+**Render reel**. The bar shows the progress Remotion reports. When the render
+finishes, the page shows the video, its thumbnail, and its technical data.
+
+Each run writes `reel.mp4` and `thumbnail.jpg` to
+`backend/data/productions/<run_id>/`. Only one render runs at a time; another
+request returns `409`. A render that takes more than 10 minutes is stopped.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /workflows/create-reel/runs/background` | Start a render with `{"title": "...", "subtitle": "..."}`. Returns `202` and the `run_id`. |
+| `GET /workflows/create-reel/runs` | List finished reel runs. |
+| `GET /workflows/create-reel/runs/{run_id}` | Read a finished run. Returns `404` while it is running. |
+| `GET /workflows/create-reel/runs/{run_id}/events` and `.../events/stream` | Read or stream the run's events, including `progress` events with a value from 0 to 1. |
+| `POST /workflows/create-reel/runs/{run_id}/cancel` | Stop the render. The run ends as `cancelled` and no partial video is kept. |
+| `GET /workflows/create-reel/runs/{run_id}/files/{name}` | Download `reel.mp4` or `thumbnail.jpg` once the run has finished. Any other name returns `404`. |
+
+To work on the composition, run `npm run studio` in `remotion-studio/`. To
+render without the backend, pipe a request to the adapter:
+
+```sh
+echo '{"composition":"AldiscoReel","output":"'"$PWD"'/out/reel.mp4","props":{"title":"Aldisco","subtitle":""}}' | npm run --silent render
+```
+
+The adapter writes one JSON event per line and exits with `0` when the video is
+ready, `1` when the render fails, `2` for an invalid request, and `3` when it is
+cancelled with `SIGTERM`.

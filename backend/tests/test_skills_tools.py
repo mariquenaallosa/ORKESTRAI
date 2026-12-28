@@ -63,6 +63,15 @@ def test_lists_project_skills():
     assert response.json() == {
         "skills": [
             {
+                "id": "aldisco-reel",
+                "name": "aldisco-reel",
+                "description": (
+                    "Produce Aldisco reels that follow the brand identity and its "
+                    "restrictions. Use when rendering or reviewing an Aldisco video."
+                ),
+                "path": "skills/aldisco-reel/SKILL.md",
+            },
+            {
                 "id": "copy-review",
                 "name": "copy-review",
                 "description": (
@@ -107,6 +116,9 @@ def test_reports_invalid_skills_without_failing(tmp_path, monkeypatch):
     write_skill(
         skills, "copy-review", (REPO_SKILLS / "copy-review/SKILL.md").read_text()
     )
+    write_skill(
+        skills, "aldisco-reel", (REPO_SKILLS / "aldisco-reel/SKILL.md").read_text()
+    )
     write_skill(skills, "no-front-matter", "# Just text\n")
     write_skill(skills, "wrong-name", "---\nname: other\ndescription: x\n---\nBody\n")
     write_skill(skills, "bad-yaml", "---\nname: [\n---\nBody\n")
@@ -124,6 +136,7 @@ def test_reports_invalid_skills_without_failing(tmp_path, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert [skill["id"] for skill in body["skills"]] == [
+        "aldisco-reel",
         "copy-review",
         "copywriting",
         "self-grant",
@@ -149,8 +162,7 @@ def test_lists_tools_and_agent_profiles():
     profiles = get("/agent-profiles")
 
     assert tools.status_code == 200
-    [text_stats] = tools.json()
-    assert text_stats["id"] == "text_stats"
+    text_stats = next(tool for tool in tools.json() if tool["id"] == "text_stats")
     assert text_stats["permissions"] == ["analyze_text"]
     assert text_stats["timeout_seconds"] == 5
     assert set(text_stats["input_schema"]["properties"]) == {"text"}
@@ -176,6 +188,18 @@ def test_lists_tools_and_agent_profiles():
             "skills": ["copy-review"],
             "tools": [],
             "permissions": {},
+        },
+        {
+            "id": "video-producer",
+            "name": "Video Producer",
+            "role": "Renders brand videos and checks their technical format.",
+            "skills": ["aldisco-reel"],
+            "tools": ["remotion_render", "probe_media", "make_thumbnail"],
+            "permissions": {
+                "render_video": True,
+                "read_media": True,
+                "write_media": True,
+            },
         },
     ]
 

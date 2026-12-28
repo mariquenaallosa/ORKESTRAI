@@ -3,6 +3,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     MetaData,
@@ -52,4 +53,6 @@ workflow_events = Table(
     # Skills loaded when a step starts, and the tool a tool event refers to.
     Column("skills", JSON),
     Column("tool", String),
+    # Render progress from 0 to 1, on progress events only.
+    Column("progress", Float),
 )

@@ -1,11 +1,17 @@
 import asyncio
+import json
+import shutil
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 from app.profiles import AgentProfile
+from app.render import RENDER_TIMEOUT_SECONDS, ReelBrief
 
 DenialReason = Literal["not_assigned", "missing_permission"]
 
@@ -19,7 +25,9 @@ class ToolSpec:
     output_model: type[BaseModel]
     permissions: frozenset[str]
     timeout_seconds: float
-    run: Callable[[Any], BaseModel]
+    # None for a tool that runs through its own adapter, such as a render with
+    # progress and cancellation. Profiles still authorize it like any tool.
+    run: Callable[[Any], BaseModel] | None
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -44,6 +52,10 @@ class ToolFailed(Exception):
     def __init__(self, tool_id: str) -> None:
         super().__init__(f"Tool '{tool_id}' failed.")
         self.tool_id = tool_id
+
+
+class ToolRunError(Exception):
+    """A tool could not produce its output, such as a failed external command."""
 
 
 class TextStatsInput(BaseModel):
@@ -75,7 +87,170 @@ TEXT_STATS = ToolSpec(
     run=text_stats,
 )
 
-TOOLS: dict[str, ToolSpec] = {TEXT_STATS.id: TEXT_STATS}
+# Media tools only take plain file names, so they cannot leave the directory
+# the workflow gives them.
+MediaFileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*\.mp4$")]
+ImageFileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*\.jpg$")]
+MEDIA_COMMAND_TIMEOUT = 30
+# Media tools only work inside a run directory under this root. Each
+# create-reel run writes its files to PRODUCTIONS_DIR/<run_id>/.
+PRODUCTIONS_DIR = Path(__file__).resolve().parents[1] / "data" / "productions"
+
+
+class ProbeMediaInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    directory: str
+    file: MediaFileName
+
+
+class MediaInfo(BaseModel):
+    width: int
+    height: int
+    fps: float
+    duration_seconds: float
+    codec: str
+
+
+class ThumbnailInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    directory: str
+    video: MediaFileName
+    thumbnail: ImageFileName
+
+
+class ThumbnailOutput(BaseModel):
+    file: str
+
+
+class RenderOutput(BaseModel):
+    file: str
+
+
+def _executable(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise ToolRunError(f"{name} is not installed.")
+    return path
+
+
+def _media_path(directory: str, name: str) -> Path:
+    """Return a file path inside a run directory, refusing anything else."""
+    root = PRODUCTIONS_DIR.resolve()
+    folder = Path(directory).resolve()
+    if folder.parent != root or not folder.is_dir():
+        raise ToolRunError("The media directory is not a production directory.")
+    path = folder / name
+    if path.is_symlink():
+        raise ToolRunError("Media files cannot be symbolic links.")
+    return path
+
+
+def _run(command: list[str]) -> str:
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=MEDIA_COMMAND_TIMEOUT,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ToolRunError(f"{Path(command[0]).name} failed.") from exc
+    return result.stdout
+
+
+def probe_media(request: ProbeMediaInput) -> MediaInfo:
+    path = _media_path(request.directory, request.file)
+    if not path.is_file():
+        raise ToolRunError("The media file does not exist.")
+    output = _run(
+        [
+            _executable("ffprobe"),
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,width,height,r_frame_rate",
+            "-show_entries", "format=duration",
+            "-of", "json",
+            str(path),
+        ]
+    )  # fmt: skip
+    try:
+        data = json.loads(output)
+        stream = data["streams"][0]
+        return MediaInfo(
+            width=stream["width"],
+            height=stream["height"],
+            fps=round(float(Fraction(stream["r_frame_rate"])), 3),
+            duration_seconds=round(float(data["format"]["duration"]), 3),
+            codec=stream["codec_name"],
+        )
+    except (ValueError, KeyError, IndexError, ZeroDivisionError) as exc:
+        raise ToolRunError("ffprobe returned an unexpected result.") from exc
+
+
+def make_thumbnail(request: ThumbnailInput) -> ThumbnailOutput:
+    video = _media_path(request.directory, request.video)
+    thumbnail = _media_path(request.directory, request.thumbnail)
+    if not video.is_file():
+        raise ToolRunError("The video does not exist.")
+    # Never overwrite a file. FFmpeg's -n also refuses, but FFmpeg 6.1 still
+    # exits with status 0 when it does, so check first.
+    if thumbnail.exists():
+        raise ToolRunError("The thumbnail already exists.")
+    _run(
+        [
+            _executable("ffmpeg"),
+            "-v", "error", "-n",
+            "-ss", "3",
+            "-i", str(video),
+            "-frames:v", "1",
+            "-vf", "scale=360:-2",
+            str(thumbnail),
+        ]
+    )  # fmt: skip
+    if not thumbnail.is_file():
+        raise ToolRunError("ffmpeg did not write the thumbnail.")
+    return ThumbnailOutput(file=request.thumbnail)
+
+
+REMOTION_RENDER = ToolSpec(
+    id="remotion_render",
+    name="Remotion render",
+    description="Render a video composition to MP4 with Remotion.",
+    input_model=ReelBrief,
+    output_model=RenderOutput,
+    permissions=frozenset({"render_video"}),
+    timeout_seconds=RENDER_TIMEOUT_SECONDS,
+    run=None,
+)
+
+PROBE_MEDIA = ToolSpec(
+    id="probe_media",
+    name="Probe media",
+    description="Read a video's size, frame rate, duration, and codec with FFprobe.",
+    input_model=ProbeMediaInput,
+    output_model=MediaInfo,
+    permissions=frozenset({"read_media"}),
+    timeout_seconds=MEDIA_COMMAND_TIMEOUT,
+    run=probe_media,
+)
+
+MAKE_THUMBNAIL = ToolSpec(
+    id="make_thumbnail",
+    name="Make thumbnail",
+    description="Save one frame of a video as a JPEG thumbnail with FFmpeg.",
+    input_model=ThumbnailInput,
+    output_model=ThumbnailOutput,
+    permissions=frozenset({"read_media", "write_media"}),
+    timeout_seconds=MEDIA_COMMAND_TIMEOUT,
+    run=make_thumbnail,
+)
+
+TOOLS: dict[str, ToolSpec] = {
+    tool.id: tool for tool in (TEXT_STATS, REMOTION_RENDER, PROBE_MEDIA, MAKE_THUMBNAIL)
+}
 
 
 def authorize(profile: AgentProfile, tool: ToolSpec) -> None:
@@ -96,11 +271,13 @@ async def invoke_tool(
     if tool is None:
         raise ToolDenied(tool_id, "not_assigned")
     authorize(profile, tool)
+    if tool.run is None:
+        raise ToolFailed(tool_id)
     try:
         request = tool.input_model.model_validate(payload)
         output = await asyncio.wait_for(
             asyncio.to_thread(tool.run, request), tool.timeout_seconds
         )
         return tool.output_model.model_validate(output)
-    except (ValidationError, TimeoutError) as exc:
+    except (ValidationError, TimeoutError, ToolRunError) as exc:
         raise ToolFailed(tool_id) from exc

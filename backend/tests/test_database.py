@@ -20,7 +20,7 @@ RUNS = "/workflows/copy-review/runs"
 def test_migrations_create_the_schema_the_models_describe():
     with main.database().connect() as connection:
         context = MigrationContext.configure(connection)
-        assert context.get_current_revision() == "0002"
+        assert context.get_current_revision() == "0003"
         assert compare_metadata(context, metadata) == []
 
 
@@ -102,7 +102,7 @@ def test_upgrading_a_0001_database_keeps_its_runs_and_events(tmp_path):
 
     with engine.connect() as connection:
         context = MigrationContext.configure(connection)
-        assert context.get_current_revision() == "0002"
+        assert context.get_current_revision() == "0003"
         assert compare_metadata(context, metadata) == []
     run = storage.get_run(engine, "0b0e9f3a-1111-4222-8333-944455556666")
     assert run.status == "completed"

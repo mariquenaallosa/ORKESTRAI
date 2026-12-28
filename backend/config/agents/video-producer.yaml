@@ -1,0 +1,13 @@
+id: video-producer
+name: Video Producer
+role: Renders brand videos and checks their technical format.
+skills:
+  - aldisco-reel
+tools:
+  - remotion_render
+  - probe_media
+  - make_thumbnail
+permissions:
+  render_video: true
+  read_media: true
+  write_media: true

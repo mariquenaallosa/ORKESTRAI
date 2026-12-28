@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,12 +9,12 @@ from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import Engine
+from sqlalchemy import Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import storage
+from app import storage, tools
 from app.agents import registered_agents
 from app.catalog import get_catalog
 from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
@@ -22,6 +22,8 @@ from app.database import get_engine
 from app.events import EventBus
 from app.ollama import OllamaError
 from app.profiles import AgentProfile, ProfileError
+from app.reel import CREATE_REEL, MEDIA_FILES, run_create_reel
+from app.render import ReelBrief
 from app.skills import Skill, SkillIssue
 from app.tools import TOOLS
 from app.workflow import (
@@ -38,7 +40,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fail at startup when an agent profile is invalid, assigns unknown items,
     # or is missing for an agent the workflow needs.
     profiles = get_catalog().profiles
-    for task in COPY_REVIEW.tasks:
+    for task in (*COPY_REVIEW.tasks, *CREATE_REEL.tasks):
         if task.agent not in profiles:
             raise ProfileError(f"Missing agent profile: {task.agent}.")
     yield
@@ -50,9 +52,13 @@ DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 RUNS_DIR = DATA_DIR / "runs"
 DATABASE_PATH = DATA_DIR / "orkestrai.db"
 WORKFLOW_STREAM_TIMEOUT = 30
+# Renders are CPU heavy, so only one runs at a time.
+MAX_CONCURRENT_RENDERS = 1
 event_bus = EventBus()
 # Only the server event loop reads or updates pending cancellation flags.
 _background_runs: dict[UUID, asyncio.Event] = {}
+# Create-reel runs that are rendering or waiting to render.
+_active_renders: set[UUID] = set()
 
 
 def database() -> Engine:
@@ -154,6 +160,12 @@ async def execute_and_save_copy_review(
         record_event=record_workflow_event,
         cancellation=cancellation,
     )
+    save_finished_run(run)
+    return run
+
+
+def save_finished_run(run: WorkflowRun) -> None:
+    run_id = run.run_id
     if run.status == "cancelled":
         record_workflow_event(
             WorkflowStepEvent(
@@ -165,7 +177,6 @@ async def execute_and_save_copy_review(
         )
     storage.save_result(database(), run)
     event_bus.notify(run_id)
-    return run
 
 
 @app.post(
@@ -183,8 +194,15 @@ async def create_copy_review_run(
 
 
 async def execute_background_copy_review(brief: str, run_id: UUID) -> None:
+    await run_in_background(
+        run_id,
+        execute_and_save_copy_review(brief, run_id, _background_runs.get(run_id)),
+    )
+
+
+async def run_in_background(run_id: UUID, execution: Awaitable[WorkflowRun]) -> None:
     try:
-        await execute_and_save_copy_review(brief, run_id, _background_runs.get(run_id))
+        await execution
     except (OSError, SQLAlchemyError):
         logger.exception("Could not save workflow run %s", run_id)
         try:
@@ -212,7 +230,7 @@ async def start_copy_review_run(
 async def list_copy_review_runs() -> list[WorkflowRunSummary]:
     return [
         WorkflowRunSummary(run_id=run.run_id, status=run.status, provider=run.provider)
-        for run in storage.list_finished_runs(database())
+        for run in storage.list_finished_runs(database(), COPY_REVIEW.id)
     ]
 
 
@@ -224,7 +242,17 @@ async def list_copy_review_runs() -> list[WorkflowRunSummary]:
     },
 )
 async def get_copy_review_run(run_id: UUID) -> WorkflowRun:
+    return finished_run(COPY_REVIEW.id, run_id)
+
+
+def workflow_run(workflow_id: str, run_id: UUID) -> Row | None:
+    """Return the stored run only when it belongs to the workflow."""
     run = storage.get_run(database(), run_id)
+    return run if run is not None and run.workflow_id == workflow_id else None
+
+
+def finished_run(workflow_id: str, run_id: UUID) -> WorkflowRun:
+    run = workflow_run(workflow_id, run_id)
     if run is None or run.status == "running":
         raise HTTPException(status_code=404, detail="Workflow run not found.")
     if run.status == "result_unavailable":
@@ -247,11 +275,16 @@ async def get_copy_review_run(run_id: UUID) -> WorkflowRun:
     },
 )
 async def cancel_copy_review_run(run_id: UUID) -> Response:
+    return cancel_run(COPY_REVIEW.id, run_id)
+
+
+def cancel_run(workflow_id: str, run_id: UUID) -> Response:
     cancellation = _background_runs.get(run_id)
-    if cancellation is not None:
+    is_reel = run_id in _active_renders
+    if cancellation is not None and is_reel == (workflow_id == CREATE_REEL.id):
         cancellation.set()
         return Response(status_code=202)
-    run = await get_copy_review_run(run_id)
+    run = finished_run(workflow_id, run_id)
     if run.status == "cancelled":
         return Response(status_code=200)
     raise HTTPException(status_code=409, detail="Workflow run already finished.")
@@ -263,8 +296,12 @@ async def cancel_copy_review_run(run_id: UUID) -> Response:
     response_model_exclude_none=True,
 )
 async def get_copy_review_events(run_id: UUID) -> list[WorkflowStepEvent]:
+    return run_events(COPY_REVIEW.id, run_id)
+
+
+def run_events(workflow_id: str, run_id: UUID) -> list[WorkflowStepEvent]:
     events = storage.events_after(database(), run_id)
-    if not events:
+    if not events or workflow_run(workflow_id, run_id) is None:
         raise HTTPException(status_code=404, detail="Workflow events not found.")
     return [event for _, event in events]
 
@@ -300,6 +337,12 @@ async def stream_workflow_events(run_id: UUID, cursor: int) -> AsyncIterator[str
 async def get_copy_review_event_stream(
     run_id: UUID, last_event_id: Annotated[str | None, Header()] = None
 ) -> StreamingResponse:
+    return event_stream(COPY_REVIEW.id, run_id, last_event_id)
+
+
+def event_stream(
+    workflow_id: str, run_id: UUID, last_event_id: str | None
+) -> StreamingResponse:
     cursor = 0
     if last_event_id is not None:
         try:
@@ -311,10 +354,144 @@ async def get_copy_review_event_stream(
                 status_code=422, detail="Invalid Last-Event-ID."
             ) from exc
 
-    if not storage.events_after(database(), run_id):
+    if (
+        not storage.events_after(database(), run_id)
+        or workflow_run(workflow_id, run_id) is None
+    ):
         raise HTTPException(status_code=404, detail="Workflow events not found.")
     return StreamingResponse(
         stream_workflow_events(run_id, cursor),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+# --- create-reel -------------------------------------------------------------
+
+REELS = f"/workflows/{CREATE_REEL.id}/runs"
+
+
+async def execute_and_save_reel(
+    brief: ReelBrief, run_id: UUID, cancellation: asyncio.Event | None = None
+) -> WorkflowRun:
+    storage.create_run(
+        database(),
+        run_id=run_id,
+        workflow_id=CREATE_REEL.id,
+        brief=brief.model_dump_json(),
+    )
+    run = await run_create_reel(
+        brief,
+        run_id=run_id,
+        output_dir=tools.PRODUCTIONS_DIR / str(run_id),
+        record_event=record_workflow_event,
+        cancellation=cancellation,
+    )
+    save_finished_run(run)
+    return run
+
+
+async def execute_background_reel(brief: ReelBrief, run_id: UUID) -> None:
+    try:
+        await run_in_background(
+            run_id,
+            execute_and_save_reel(brief, run_id, _background_runs.get(run_id)),
+        )
+    finally:
+        _active_renders.discard(run_id)
+
+
+@app.post(
+    f"{REELS}/background",
+    status_code=202,
+    responses={409: {"description": "A render is already running"}},
+)
+async def start_reel_run(
+    request: ReelBrief, background_tasks: BackgroundTasks
+) -> AcceptedWorkflowRun:
+    if len(_active_renders) >= MAX_CONCURRENT_RENDERS:
+        raise HTTPException(status_code=409, detail="A render is already running.")
+    run_id = uuid4()
+    _active_renders.add(run_id)
+    _background_runs[run_id] = asyncio.Event()
+    background_tasks.add_task(execute_background_reel, request, run_id)
+    return AcceptedWorkflowRun(run_id=run_id)
+
+
+@app.get(REELS)
+async def list_reel_runs() -> list[WorkflowRunSummary]:
+    return [
+        WorkflowRunSummary(run_id=run.run_id, status=run.status, provider=run.provider)
+        for run in storage.list_finished_runs(database(), CREATE_REEL.id)
+    ]
+
+
+@app.get(
+    REELS + "/{run_id}",
+    responses={
+        404: {"description": "Workflow run not found"},
+        500: {"description": "Workflow result could not be saved"},
+    },
+)
+async def get_reel_run(run_id: UUID) -> WorkflowRun:
+    return finished_run(CREATE_REEL.id, run_id)
+
+
+@app.post(
+    REELS + "/{run_id}/cancel",
+    status_code=202,
+    responses={
+        200: {"description": "Workflow run already cancelled"},
+        404: {"description": "Workflow run not found"},
+        409: {"description": "Workflow run already finished"},
+    },
+)
+async def cancel_reel_run(run_id: UUID) -> Response:
+    return cancel_run(CREATE_REEL.id, run_id)
+
+
+@app.get(
+    REELS + "/{run_id}/events",
+    responses={404: {"description": "Workflow events not found"}},
+    response_model_exclude_none=True,
+)
+async def get_reel_events(run_id: UUID) -> list[WorkflowStepEvent]:
+    return run_events(CREATE_REEL.id, run_id)
+
+
+@app.get(
+    REELS + "/{run_id}/events/stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"text/event-stream": {}}},
+        404: {"description": "Workflow events not found"},
+    },
+)
+async def get_reel_event_stream(
+    run_id: UUID, last_event_id: Annotated[str | None, Header()] = None
+) -> StreamingResponse:
+    return event_stream(CREATE_REEL.id, run_id, last_event_id)
+
+
+@app.get(
+    REELS + "/{run_id}/files/{name}",
+    response_class=FileResponse,
+    responses={
+        200: {"content": {"video/mp4": {}, "image/jpeg": {}}},
+        404: {"description": "File not found"},
+    },
+)
+async def get_reel_file(run_id: UUID, name: str) -> FileResponse:
+    # Only known file names are served; the name never becomes a free path.
+    media_type = MEDIA_FILES.get(name)
+    path = tools.PRODUCTIONS_DIR / str(run_id) / name
+    run = workflow_run(CREATE_REEL.id, run_id)
+    # Files of a running render may be incomplete, so they are not served yet.
+    if (
+        media_type is None
+        or run is None
+        or run.status == "running"
+        or not path.is_file()
+    ):
+        raise HTTPException(status_code=404, detail="File not found.")
+    return FileResponse(path, media_type=media_type)

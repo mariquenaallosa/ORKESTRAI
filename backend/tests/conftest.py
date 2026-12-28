@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import select
 
-from app import catalog, main, storage
+from app import catalog, main, storage, tools
 from app.database import dispose_engines
 from app.models import workflow_events, workflow_runs
 
@@ -12,6 +12,13 @@ def database(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(main, "DATABASE_PATH", path)
     yield path
     dispose_engines()
+
+
+@pytest.fixture(autouse=True)
+def productions(tmp_path_factory, monkeypatch):
+    path = tmp_path_factory.mktemp("productions")
+    monkeypatch.setattr(tools, "PRODUCTIONS_DIR", path)
+    return path
 
 
 @pytest.fixture(autouse=True)

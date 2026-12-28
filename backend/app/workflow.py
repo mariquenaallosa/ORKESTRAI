@@ -18,10 +18,13 @@ from app.profiles import profile_skills
 from app.skills import Skill
 from app.tools import DenialReason, TextStatsOutput, ToolDenied, ToolFailed, invoke_tool
 
-StepAgent = Literal["copywriter", "reviewer"]
+# The task a step or event belongs to. Copy-review tasks are named after
+# their agents; create-reel tasks are both run by the video producer.
+StepAgent = Literal["copywriter", "reviewer", "render", "verify"]
 StepStatus = Literal["completed", "failed", "skipped", "cancelled"]
 RunStatus = Literal["completed", "failed", "cancelled"]
 ToolEventStatus = Literal["tool_completed", "tool_denied", "tool_failed"]
+FailureReason = Literal["provider_error", "render_error"]
 COPYWRITER_SYSTEM = "You are a copywriter. Return only the requested draft."
 REVIEWER_SYSTEM = "Review the draft against the brief. Give concise feedback only."
 
@@ -29,7 +32,7 @@ REVIEWER_SYSTEM = "Review the draft against the brief. Give concise feedback onl
 class ToolUse(BaseModel):
     tool: str
     status: Literal["completed", "denied", "failed"]
-    output: dict[str, int] | None = None
+    output: dict[str, int | float | str] | None = None
     reason: DenialReason | None = None
 
 
@@ -45,11 +48,13 @@ class WorkflowStep(BaseModel):
 class WorkflowStepEvent(BaseModel):
     run_id: UUID
     step: StepAgent | Literal["workflow"]
-    status: StepStatus | Literal["started"] | ToolEventStatus
+    status: StepStatus | Literal["started", "progress"] | ToolEventStatus
     timestamp: datetime
-    reason: Literal["provider_error"] | DenialReason | None = None
+    reason: FailureReason | DenialReason | None = None
     skills: list[str] | None = None
     tool: str | None = None
+    # Real render progress from 0 to 1, on "progress" events only.
+    progress: float | None = None
 
 
 class WorkflowRun(BaseModel):

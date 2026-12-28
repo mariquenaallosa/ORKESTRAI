@@ -54,7 +54,7 @@ def get_run(engine: Engine, run_id: UUID) -> Row | None:
         ).first()
 
 
-def list_finished_runs(engine: Engine) -> list[Row]:
+def list_finished_runs(engine: Engine, workflow_id: str) -> list[Row]:
     with engine.connect() as connection:
         return list(
             connection.execute(
@@ -63,7 +63,10 @@ def list_finished_runs(engine: Engine) -> list[Row]:
                     workflow_runs.c.status,
                     workflow_runs.c.provider,
                 )
-                .where(workflow_runs.c.status.in_(FINISHED_RUN_STATUSES))
+                .where(
+                    workflow_runs.c.status.in_(FINISHED_RUN_STATUSES),
+                    workflow_runs.c.workflow_id == workflow_id,
+                )
                 .order_by(workflow_runs.c.run_id)
             )
         )
@@ -94,6 +97,7 @@ def record_event(engine: Engine, event: WorkflowStepEvent) -> int:
                 reason=event.reason,
                 skills=event.skills,
                 tool=event.tool,
+                progress=event.progress,
             )
         )
     return sequence
@@ -123,6 +127,7 @@ def events_after(
                     reason=row.reason,
                     skills=row.skills,
                     tool=row.tool,
+                    progress=row.progress,
                 ),
             )
             for row in rows
