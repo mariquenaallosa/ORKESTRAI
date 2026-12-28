@@ -477,3 +477,45 @@ instead of the video.
 The adapter writes one JSON event per line and exits with `0` when the video is
 ready, `1` when the render fails, `2` for an invalid request, and `3` when it is
 cancelled with `SIGTERM`.
+
+## Plan social posts
+
+The Calendar page plans posts for a client's social accounts by month or week.
+A post names a network and account from the client's profile `social` list,
+its text (up to 2,200 characters), a date and time, and optionally a video
+from one of the client's finished productions.
+
+Nothing is published without a person:
+
+1. A new post is a **draft**. Submitting it makes it **pending approval**.
+2. A person approves it with their name and an explicit confirmation, or
+   rejects it with a reason. Agents and workflows cannot approve.
+3. Editing an approved post sends it back to pending approval. Editing a
+   rejected or failed post returns it to draft. Cancelling needs confirmation
+   and is final.
+4. Every 30 seconds the backend claims approved posts whose time has come and
+   hands each one to its publisher exactly once. The post ends **published**
+   or **failed**. A post that was being published when the server stopped is
+   marked failed at the next start, not retried.
+
+The only publisher is `simulated`: it never leaves this machine and saves a
+result marked "Simulated: not published". `meta`, `tiktok`, and `youtube` are
+refused with "The meta publisher is not configured." until real integrations
+are added with credentials and explicit authorization.
+
+```sh
+curl -s -X POST http://127.0.0.1:8000/social/posts \
+  -H 'Content-Type: application/json' \
+  -d '{"client_id":"aldisco","network":"Instagram","account":"@handle","text":"Sesión del viernes.","scheduled_at":"2027-01-08T21:00:00-03:00"}'
+curl -s -X POST http://127.0.0.1:8000/social/posts/<post_id>/submit
+curl -s -X POST http://127.0.0.1:8000/social/posts/<post_id>/approve \
+  -H 'Content-Type: application/json' -d '{"approved_by":"Your Name","confirm":true}'
+```
+
+The account must exist in the client's profile first. Times need a time zone
+and are stored in UTC. `GET /social/posts?client_id=aldisco&start=…&end=…`
+lists posts in time order, `PUT /social/posts/<post_id>` edits one with the
+`version` you read (an older version gets `409`), `POST …/reject` takes
+`{"reason": "…"}`, `POST …/cancel` takes `{"confirm": true}`, and
+`GET …/history` and `GET …/history/stream` return every change with who made
+it, when, and why.

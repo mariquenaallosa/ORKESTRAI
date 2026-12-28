@@ -214,3 +214,21 @@ No migration was needed: the new choices live in the stored brief. See
 Not included yet: speech-to-text captions (Faster-Whisper), importing or
 cutting video, transitions, music visualizers, codec and bitrate controls, and
 an in-browser player.
+
+## Phase 12: Social calendar
+
+A new Calendar page plans client posts by month or week, filtered by client
+and network. Posts live in two new tables (migration `0006`) with their full
+history: who changed them, when, from which status to which, and why, also
+streamed over SSE. Only a person approves a post, with their name and a
+confirmation; rejecting needs a reason, and editing an approved post sends it
+back for approval. A scheduler in the backend claims due approved posts every
+30 seconds, once each even when cycles overlap, and hands them to a publisher.
+The only publisher is simulated and never leaves the machine; Meta, TikTok,
+and YouTube are registered but refused as not configured. Only a video from a
+finished production of the same client can be attached. See
+[ADR 0009](adr/0009-social-calendar.md).
+
+Not included yet: real Meta, TikTok, and YouTube integrations (they need
+credentials and explicit authorization), per-network text and media rules,
+automatic retries, recurring posts, and drag and drop in the calendar.
