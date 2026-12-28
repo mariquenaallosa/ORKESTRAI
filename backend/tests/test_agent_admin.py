@@ -1,4 +1,6 @@
 import asyncio
+import json
+from typing import ClassVar
 
 import pytest
 import yaml
@@ -272,3 +274,91 @@ def test_refuses_a_symlinked_history_folder(profiles_dir, tmp_path):
     assert response.status_code == 500
     assert list(outside.iterdir()) == []
     assert (profiles_dir / "copywriter.yaml").read_text() == REPO_COPYWRITER
+
+
+class FakeOllama:
+    """Record Ollama requests instead of sending them."""
+
+    calls: ClassVar[list[dict]] = []
+
+    def __init__(self, host, port, *, timeout):
+        self.call = {"host": host, "port": port, "timeout": timeout}
+
+    def request(self, _method, _path, *, body, headers):
+        self.call.update(json.loads(body))
+        FakeOllama.calls.append(self.call)
+
+    def getresponse(self):
+        return self
+
+    status = 200
+
+    def read(self):
+        return json.dumps({"response": f"Output {len(FakeOllama.calls)}"}).encode()
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def fake_ollama(monkeypatch):
+    FakeOllama.calls = []
+    monkeypatch.setattr("http.client.HTTPConnection", FakeOllama)
+    return FakeOllama.calls
+
+
+def run_copy_review():
+    return call("POST", "/workflows/copy-review/runs", {"brief": "Write a coffee ad."})
+
+
+def test_copy_review_uses_each_profile_provider_and_model(monkeypatch, fake_ollama):
+    monkeypatch.delenv("ORKESTRAI_PROVIDER", raising=False)
+    edit = copywriter_edit(
+        provider="ollama",
+        model="qwen2.5:7b",
+        instructions="Use short sentences.",
+        limits={"max_retries": 0, "timeout_seconds": 12},
+    )
+    assert call("PUT", "/agent-profiles/copywriter", edit).status_code == 200
+
+    run = run_copy_review().json()
+
+    assert run["status"] == "completed"
+    assert run["provider"] == "mixed"
+    assert len(fake_ollama) == 1
+    request = fake_ollama[0]
+    assert (request["host"], request["port"]) == ("127.0.0.1", 11434)
+    assert request["model"] == "qwen2.5:7b"
+    assert request["timeout"] == 12
+    assert "Use short sentences." in request["system"]
+    assert "## Skill: copywriting" in request["system"]
+    assert [step["output"] for step in run["steps"]] == [
+        "Output 1",
+        "Sample review (not AI-generated).",
+    ]
+
+
+def test_the_next_run_uses_a_changed_model(monkeypatch, fake_ollama):
+    monkeypatch.setenv("ORKESTRAI_PROVIDER", "ollama")
+    run_copy_review()
+    call("PUT", "/agent-profiles/reviewer", reviewer_edit(model="mistral:7b"))
+    run_copy_review()
+
+    assert [request["model"] for request in fake_ollama] == [
+        "llama3.2:3b",
+        "llama3.2:3b",
+        "llama3.2:3b",
+        "mistral:7b",
+    ]
+    assert all(request["timeout"] == 90 for request in fake_ollama)
+
+
+def reviewer_edit(**fields):
+    return {
+        "id": "reviewer",
+        "name": "Reviewer",
+        "role": "Reviews drafts against their brief.",
+        "skills": ["copy-review"],
+        "version": 1,
+        **fields,
+    }

@@ -14,7 +14,7 @@ from app.orchestrator.executor import execute_plan
 from app.orchestrator.plan import TaskContext, TaskError, TaskSpec, WorkflowDefinition
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
-from app.profiles import profile_skills
+from app.profiles import AgentProfile, profile_skills
 from app.skills import Skill
 from app.tools import DenialReason, TextStatsOutput, ToolDenied, ToolFailed, invoke_tool
 
@@ -76,25 +76,62 @@ def workflow_status(steps: list[WorkflowStep]) -> Literal["completed", "failed"]
     )
 
 
+class AgentCall(BaseModel):
+    """How one workflow step calls its provider, taken from its agent profile."""
+
+    provider: str
+    skills: list[Skill]
+    model: str | None = None
+    instructions: str = ""
+    timeout_seconds: int = 90
+
+
+def agent_call(
+    profile: AgentProfile, skills: list[Skill], global_provider: str
+) -> AgentCall:
+    # ORKESTRAI_PROVIDER=ollama still switches every agent to Ollama.
+    provider = (
+        OLLAMA_PROVIDER if global_provider == OLLAMA_PROVIDER else profile.provider
+    )
+    return AgentCall(
+        provider=provider,
+        skills=skills,
+        model=profile.model,
+        instructions=profile.instructions,
+        timeout_seconds=profile.limits.timeout_seconds,
+    )
+
+
 class ReviewContext(BaseModel):
     skills: list[Skill]
     stats: TextStatsOutput | None = None
+    call: AgentCall | None = None
 
 
-def system_prompt(base: str, skills: list[Skill]) -> str:
-    """Add each assigned skill's instructions to an agent's system prompt."""
+def system_prompt(base: str, skills: list[Skill], instructions: str = "") -> str:
+    """Add the agent's instructions and each assigned skill's instructions."""
     sections = [base]
+    if instructions.strip():
+        sections.append(f"## Agent instructions\n\n{instructions.strip()}")
     sections.extend(f"## Skill: {skill.id}\n\n{skill.instructions}" for skill in skills)
     return "\n\n".join(sections)
 
 
-async def write_draft(provider: str, brief: str, skills: list[Skill]) -> str | None:
-    """Draft with Ollama, or return None so the registered agent drafts instead."""
-    if provider != OLLAMA_PROVIDER:
-        return None
+async def call_ollama(call: AgentCall, base_system: str, prompt: str) -> str:
     return await asyncio.to_thread(
-        generate_draft, brief, system=system_prompt(COPYWRITER_SYSTEM, skills)
+        generate_draft,
+        prompt,
+        system=system_prompt(base_system, call.skills, call.instructions),
+        model=call.model,
+        timeout=call.timeout_seconds,
     )
+
+
+async def write_draft(call: AgentCall, brief: str) -> str | None:
+    """Draft with Ollama, or return None so the registered agent drafts instead."""
+    if call.provider != OLLAMA_PROVIDER:
+        return None
+    return await call_ollama(call, COPYWRITER_SYSTEM, brief)
 
 
 async def review_draft(
@@ -108,12 +145,14 @@ async def review_draft(
                 f"\n\nDraft statistics: {stats.words} words, "
                 f"{stats.characters} characters, {stats.lines} lines."
             )
-        return await asyncio.to_thread(
-            generate_draft,
-            prompt,
-            system=system_prompt(REVIEWER_SYSTEM, context.skills),
-        )
+        call = context.call or AgentCall(provider=provider, skills=context.skills)
+        return await call_ollama(call, REVIEWER_SYSTEM, prompt)
     return "Sample review (not AI-generated)."
+
+
+def run_provider(calls: list[AgentCall]) -> str:
+    providers = {call.provider for call in calls}
+    return providers.pop() if len(providers) == 1 else "mixed"
 
 
 COPY_REVIEW = WorkflowDefinition(
@@ -138,6 +177,10 @@ async def run_copy_review(
     profiles = {task.agent: catalog.profiles[task.agent] for task in COPY_REVIEW.tasks}
     skills = {
         agent: profile_skills(profile, catalog.skills)
+        for agent, profile in profiles.items()
+    }
+    calls = {
+        agent: agent_call(profile, skills[agent], copywriter.provider)
         for agent, profile in profiles.items()
     }
     tool_uses: dict[str, list[ToolUse]] = {agent: [] for agent in profiles}
@@ -177,9 +220,7 @@ async def run_copy_review(
 
     async def write(context: TaskContext) -> str:
         try:
-            draft = await write_draft(
-                copywriter.provider, context.input, skills["copywriter"]
-            )
+            draft = await write_draft(calls["copywriter"], context.input)
             if draft is None:
                 draft = (await copywriter.run(context.input)).draft
         except OllamaError as exc:
@@ -195,12 +236,13 @@ async def run_copy_review(
     async def review(context: TaskContext) -> str:
         try:
             return await review_draft(
-                copywriter.provider,
+                calls["reviewer"].provider,
                 context.input,
                 context.outputs["copywriter"],
                 ReviewContext(
                     skills=skills["reviewer"],
                     stats=draft_stats[-1] if draft_stats else None,
+                    call=calls["reviewer"],
                 ),
             )
         except OllamaError as exc:
@@ -232,7 +274,7 @@ async def run_copy_review(
     ]
     return WorkflowRun(
         run_id=run_id,
-        provider=copywriter.provider,
+        provider=run_provider(list(calls.values())),
         status="cancelled" if cancelled() else workflow_status(steps),
         steps=steps,
     )

@@ -392,7 +392,7 @@ def test_ollama_steps_receive_skill_instructions(monkeypatch):
     monkeypatch.setenv("ORKESTRAI_PROVIDER", "ollama")
     calls = []
 
-    def generate(prompt, *, system):
+    def generate(prompt, *, system, **_settings):
         calls.append((prompt, system))
         return f"Output {len(calls)}"
 
