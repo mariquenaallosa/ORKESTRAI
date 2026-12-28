@@ -3,7 +3,7 @@ import json
 import logging
 import re
 import tempfile
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +20,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 from sqlalchemy import Engine, Row
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -28,6 +28,7 @@ from app import (
     agent_admin,
     captions,
     clients,
+    social,
     storage,
     teams,
     templates,
@@ -82,6 +83,7 @@ DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 RUNS_DIR = DATA_DIR / "runs"
 DATABASE_PATH = DATA_DIR / "orkestrai.db"
 WORKFLOW_STREAM_TIMEOUT = 30
+SOCIAL_STREAM_TIMEOUT = 30
 # Renders are CPU heavy, so only one runs at a time.
 MAX_CONCURRENT_RENDERS = 1
 event_bus = EventBus()
@@ -1024,3 +1026,113 @@ async def get_graph_event_stream(
     last_event_id: Annotated[str | None, Header()] = None,
 ) -> StreamingResponse:
     return event_stream(saved_workflow_id(workflow_id), run_id, last_event_id)
+
+
+# --- social posts ------------------------------------------------------------
+
+POST_NOT_FOUND = {404: {"description": "Post or client not found"}}
+
+
+def social_call[T](action: Callable[[], T]) -> T:
+    try:
+        result = action()
+    except clients.ClientNotFound as exc:
+        raise HTTPException(status_code=404, detail="Client not found.") from exc
+    except social.PostNotFound as exc:
+        raise HTTPException(status_code=404, detail="Post not found.") from exc
+    except social.PostInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except social.PostConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if isinstance(result, social.Post):
+        event_bus.notify(result.post_id)
+    return result
+
+
+@app.post("/social/posts", status_code=201, responses=POST_NOT_FOUND)
+def create_social_post(request: social.PostInput) -> social.Post:
+    return social_call(lambda: social.create_post(database(), request))
+
+
+@app.get("/social/posts", responses=CLIENT_NOT_FOUND)
+def list_social_posts(
+    client_id: clients.ClientId,
+    network: str | None = None,
+    start: AwareDatetime | None = None,
+    end: AwareDatetime | None = None,
+) -> list[social.Post]:
+    client_or_404(client_id)
+    return social.list_posts(
+        database(), client_id, network=network, start=start, end=end
+    )
+
+
+@app.get("/social/posts/{post_id}", responses=POST_NOT_FOUND)
+def get_social_post(post_id: UUID) -> social.Post:
+    return social_call(lambda: social.get_post(database(), post_id))
+
+
+@app.put("/social/posts/{post_id}", responses=POST_NOT_FOUND)
+def edit_social_post(post_id: UUID, request: social.PostEdit) -> social.Post:
+    return social_call(lambda: social.edit_post(database(), post_id, request))
+
+
+@app.post("/social/posts/{post_id}/submit", responses=POST_NOT_FOUND)
+def submit_social_post(post_id: UUID) -> social.Post:
+    return social_call(lambda: social.submit_post(database(), post_id))
+
+
+@app.post("/social/posts/{post_id}/approve", responses=POST_NOT_FOUND)
+def approve_social_post(post_id: UUID, request: social.Approval) -> social.Post:
+    return social_call(lambda: social.approve_post(database(), post_id, request))
+
+
+@app.post("/social/posts/{post_id}/reject", responses=POST_NOT_FOUND)
+def reject_social_post(post_id: UUID, request: social.Rejection) -> social.Post:
+    return social_call(lambda: social.reject_post(database(), post_id, request))
+
+
+@app.post("/social/posts/{post_id}/cancel", responses=POST_NOT_FOUND)
+def cancel_social_post(post_id: UUID, request: social.Cancellation) -> social.Post:
+    return social_call(lambda: social.cancel_post(database(), post_id))
+
+
+@app.get("/social/posts/{post_id}/history", responses=POST_NOT_FOUND)
+def social_post_history(post_id: UUID) -> list[social.PostEvent]:
+    return social_call(lambda: social.history(database(), post_id))
+
+
+async def stream_post_events(post_id: UUID, cursor: int) -> AsyncIterator[str]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SOCIAL_STREAM_TIMEOUT
+    while True:
+        with event_bus.subscribe(post_id) as changed:
+            for event in social.history(database(), post_id, cursor):
+                cursor = event.sequence
+                yield f"id: {event.sequence}\ndata: {event.model_dump_json()}\n\n"
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            with suppress(TimeoutError):
+                await asyncio.wait_for(changed.wait(), remaining)
+
+
+@app.get(
+    "/social/posts/{post_id}/history/stream",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}, **POST_NOT_FOUND},
+)
+async def stream_social_post_history(
+    post_id: UUID, last_event_id: Annotated[str | None, Header()] = None
+) -> StreamingResponse:
+    cursor = 0
+    if last_event_id is not None:
+        if not last_event_id.isascii() or not last_event_id.isdecimal():
+            raise HTTPException(status_code=422, detail="Invalid Last-Event-ID.")
+        cursor = int(last_event_id)
+    social_call(lambda: social.get_post(database(), post_id))
+    return StreamingResponse(
+        stream_post_events(post_id, cursor),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )

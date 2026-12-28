@@ -60,3 +60,63 @@ workflow_events = Table(
     # Render progress from 0 to 1, on progress events only.
     Column("progress", Float),
 )
+
+POST_STATUSES = (
+    "draft",
+    "pending_approval",
+    "approved",
+    "scheduled",
+    "published",
+    "failed",
+    "rejected",
+    "cancelled",
+)
+
+social_posts = Table(
+    "social_posts",
+    metadata,
+    Column("post_id", String(36), primary_key=True),
+    Column("client_id", String, nullable=False, index=True),
+    Column("network", String, nullable=False),
+    Column("account", String, nullable=False),
+    Column("text", Text, nullable=False),
+    # An optional file of a finished create-reel run of the same client.
+    Column("run_id", String(36)),
+    Column("media_file", String),
+    # ISO 8601 in UTC with seconds, so text order is time order.
+    Column("scheduled_at", String, nullable=False, index=True),
+    Column("publisher", String, nullable=False),
+    Column("status", String, nullable=False),
+    # Raised by every change, for optimistic edits and single claims.
+    Column("version", Integer, nullable=False),
+    Column("approved_by", String),
+    # The publisher's result, such as the simulated "not published" record.
+    Column("result", JSON),
+    Column("created_at", String, nullable=False),
+    Column("updated_at", String, nullable=False),
+    Column("published_at", String),
+    CheckConstraint(
+        "status IN (" + ", ".join(f"'{status}'" for status in POST_STATUSES) + ")",
+        name="ck_social_posts_status",
+    ),
+)
+
+social_post_events = Table(
+    "social_post_events",
+    metadata,
+    Column(
+        "post_id",
+        String(36),
+        ForeignKey("social_posts.post_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    # Per-post position, starting at 1. It is also the SSE event ID.
+    Column("sequence", Integer, primary_key=True, autoincrement=False),
+    Column("action", String, nullable=False),
+    Column("from_status", String),
+    Column("to_status", String, nullable=False),
+    # "user" for the API, "scheduler" or "publisher" for automatic changes.
+    Column("actor", String, nullable=False),
+    Column("reason", Text),
+    Column("timestamp", String, nullable=False),
+)
