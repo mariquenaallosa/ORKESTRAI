@@ -176,3 +176,22 @@ with the editor, version history, duplication, and teams. See
 Not included yet: applying retries, deleting agents or teams, restoring an old
 version from the UI, running a team, listing models installed in Ollama, wiring
 new agents into workflows, and authentication for configuration changes.
+
+## Phase 10: Visual workflow editor
+
+Workflow graphs of agent nodes are saved as versioned YAML in
+`backend/config/workflows/`. `POST /workflows/validate` lists every graph
+error, and invalid graphs are never saved or run. A saved graph runs on the
+same engine, events, stream, and cancellation as the built-in workflows; each
+node runs its agent's profile with the brief and its dependencies' outputs.
+Migration `0005` stores the workflow version each run started with. Step names
+in events are now validated ids, so graph nodes can name their own steps.
+
+The frontend adds a Workflows page built with React Flow (`@xyflow/react`): a
+palette, connections, validation, saving, duplication, and runs with live node
+states. Copy-review and create-reel appear as read-only graphs. See
+[ADR 0007](adr/0007-visual-workflow-editor.md).
+
+Not included yet: condition, approval, parallel, wait, subworkflow, and tool
+nodes; running nodes in parallel; retries; templates; import and export;
+loops; tools and client context in saved graphs; deleting workflows.

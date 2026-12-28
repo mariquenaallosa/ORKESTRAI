@@ -288,6 +288,48 @@ Anyone who can reach the API can change which tools an agent may use, so keep
 the server on loopback. The **Agents** page edits, creates, and duplicates
 agents, shows their version history, and manages teams.
 
+## Workflow editor
+
+Workflow graphs live in `backend/config/workflows/<id>.yaml`. Each graph has a
+name, a description, agent nodes with their canvas position, and edges. An
+edge from `a` to `b` makes `b` wait for `a` and receive its output. Each save
+archives the previous file in `history/<id>/v<N>.yaml`, like agent profiles.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /workflows/validate` | Check a graph and list every error. |
+| `GET /workflow-definitions` | List built-in and saved workflows, and report invalid files in `issues`. |
+| `GET /workflow-definitions/{id}` | Read a graph. Built-in workflows are returned as read-only graphs. |
+| `POST /workflow-definitions` | Save a new graph at version 1. |
+| `PUT /workflow-definitions/{id}` | Save a new version. Send the `version` you loaded; returns `409` if it changed. |
+| `POST /workflow-definitions/{id}/duplicate` | Copy a saved or built-in graph to a new `id`. |
+| `GET /workflow-definitions/{id}/versions` | List archived versions, oldest first. |
+| `POST /workflows/{id}/runs/background` | Run a saved graph with `{"brief": "..."}`. |
+| `GET /workflows/{id}/runs` | List the graph's finished runs. |
+| `GET /workflows/{id}/runs/{run_id}` | Read a finished run, with the `workflow_version` it ran. |
+| `POST /workflows/{id}/runs/{run_id}/cancel` | Cancel a running graph. |
+| `GET /workflows/{id}/runs/{run_id}/events` and `/events/stream` | Read or stream the run's events. |
+
+Validation reports unknown or disabled agents, repeated node ids, edges to
+missing nodes, repeated edges, cycles, an empty graph, and graphs with more
+than 50 nodes. The ids `copy-review`, `create-reel`, `validate`, and `history`
+are reserved, and no node may be called `workflow`. Invalid graphs are never
+saved, and a graph that became invalid, for example because an agent was
+disabled, does not run (`422`).
+
+Each node runs its agent's provider, model, instructions, and skills. Its
+prompt is the brief followed by the output of each node it depends on. With
+the simulated provider a node returns `Sample output from <agent> (not
+AI-generated).` Nodes run one at a time in dependency order; when a node
+fails, the nodes after it are skipped. Nodes do not use tools or client
+context yet.
+
+The **Workflows** page draws graphs with React Flow. Add agents from the
+palette, connect them on the canvas or with the dependency form, remove nodes
+and edges, validate, save, duplicate, and run with a brief. During a run each
+node shows its state from the event stream. Built-in workflows are read-only;
+copy-review can run from the page, and reels run from the Creative page.
+
 ## Clients
 
 Each client has its own folder in `clients/<id>/`:
