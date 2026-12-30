@@ -56,7 +56,8 @@ event and wakes the SSE streams waiting for it, so streams no longer poll. See
 Standalone copywriter runs are still saved as JSON files in
 `backend/data/runs/`. Workflow runs saved as JSON before this phase are not
 imported. Runs interrupted by a restart stay `running`, and the API reports
-them as not found; they are not resumed.
+them as not found; they are not resumed. (Phase 13 marks them `interrupted`
+and adds resume.)
 
 ## Phase 5: Frontend
 
@@ -232,3 +233,24 @@ finished production of the same client can be attached. See
 Not included yet: real Meta, TikTok, and YouTube integrations (they need
 credentials and explicit authorization), per-network text and media rules,
 automatic retries, recurring posts, and drag and drop in the calendar.
+
+## Phase 13: Providers, checkpoints, and recovery
+
+Providers are now a registry (`backend/app/providers.py`): the simulator,
+Ollama, and a new `openai-compatible` adapter for local servers such as LM
+Studio. Base URLs are configurable but must be loopback, or the server does
+not start. `GET /providers` and `GET /providers/{id}/models` list them and
+their models, and steps record the token counts a provider reports. An
+agent's `max_retries` now retries provider errors, with a `retrying` event per
+retry.
+
+Each finished step is saved as a checkpoint (migration `0007`, which also adds
+the `interrupted` run status). At startup, runs left `running` become
+`interrupted`, and copy-review and saved workflows can be resumed: only the
+unfinished steps run again. The Control Center shows interrupted runs with a
+Resume button. See [ADR 0010](adr/0010-providers-and-recovery.md).
+
+Not included yet: cloud providers (they need credentials and explicit
+authorization), token streaming, MCP servers and model-driven tool calling,
+parallel and conditional nodes, resuming create-reel runs, resuming a saved
+workflow from the editor, and recovery across several server processes.

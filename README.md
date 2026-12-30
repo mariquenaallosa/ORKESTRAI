@@ -89,8 +89,10 @@ The adapter does not call a model, use credentials, or send data externally.
 Start Ollama on the same machine and check that `ollama list` includes
 `llama3.2:3b`, the default model. An agent profile can name another model
 (see [Agents and teams](#agents-and-teams)); pull it with Ollama first. The
-adapter only calls `http://127.0.0.1:11434`; it does not pull models or require
-an API key.
+adapter calls `http://127.0.0.1:11434` unless `ORKESTRAI_OLLAMA_URL` names
+another loopback address (see
+[Use other local model servers](#use-other-local-model-servers)); it does not
+pull models or require an API key.
 
 From `backend/`, copy the tracked example to a local `.env` if you do not
 already have one, then start the API:
@@ -106,6 +108,44 @@ Keep local settings in `.env` (ignored by Git), not in the example.
 the brief goes to the local Ollama service and the generated draft is saved
 locally. If generation fails, the API returns `502` and saves no result.
 Set `ORKESTRAI_PROVIDER=simulated` in `.env` and restart to use the simulator.
+
+## Use other local model servers
+
+Agent profiles choose one of three providers: `simulated` (the default),
+`ollama`, or `openai-compatible`. The last one talks to any local server with
+an OpenAI-style chat API, such as LM Studio, llama.cpp, or vLLM, through
+`POST /v1/chat/completions`. It needs a `model` in the agent profile. Use the
+model names your server lists.
+
+Each provider reads its base URL from the environment:
+
+| Provider | Variable | Default |
+| --- | --- | --- |
+| `ollama` | `ORKESTRAI_OLLAMA_URL` | `http://127.0.0.1:11434` |
+| `openai-compatible` | `ORKESTRAI_OPENAI_COMPATIBLE_URL` | `http://127.0.0.1:1234` |
+
+Only loopback `http` URLs with a port are accepted (`127.0.0.1`, `::1`, or
+`localhost`), with no path, query, or credentials. With any other URL the
+server refuses to start, so prompts and project data never leave the machine.
+No API keys are used.
+
+```sh
+curl http://127.0.0.1:8000/providers
+curl http://127.0.0.1:8000/providers/openai-compatible/models
+```
+
+`GET /providers/{id}/models` asks the local server for its models: `404` for an
+unknown provider, `422` for a base URL that is not loopback, and `502` when the
+server does not answer.
+
+When a provider reports token counts, each step of a run includes them as
+`usage` (`prompt_tokens`, `completion_tokens`). Steps without counts have no
+`usage` field.
+
+An agent's `limits.max_retries` repeats a step's provider call after a
+provider error, up to that many times. Each retry records a `retrying` event
+with `reason: "provider_error"`. Tools run once, after the call succeeds, and a
+cancelled run does not retry.
 
 ## Try the copy-and-review workflow
 
@@ -201,6 +241,29 @@ reports `cancelled`, and the event log and SSE stream end with a
 `step: "workflow"`, `status: "cancelled"` event. Cancellation is supported
 only for background runs in a single server process, not across restarts
 or multiple workers.
+
+### Resume an interrupted workflow
+
+Each step is saved as soon as it finishes. When the server starts, runs still
+marked `running` were stopped by a crash or restart: they become `interrupted`
+and their event log gains a `step: "workflow"`, `status: "interrupted"` event.
+`GET` on an interrupted run returns its saved steps, with provider `unknown`
+until it finishes.
+
+```sh
+curl -X POST http://127.0.0.1:8000/workflows/copy-review/runs/$RUN_ID/resume
+```
+
+Resume returns `202` and runs only the steps that had not finished, reusing
+the saved ones; the event log continues with a `resumed` event. Saved
+workflows resume with `POST /workflows/{workflow_id}/runs/{run_id}/resume`,
+on the workflow version the run started with (`409` if that version is gone).
+A run that is not interrupted returns `409`, and only one of two simultaneous
+resumes succeeds. Create-reel runs are marked `interrupted` but cannot be
+resumed. In the frontend, the dashboard links interrupted runs to the Control
+Center, which shows a Resume button.
+
+Recovery assumes one server process per database.
 
 ## Skills, tools, and agent profiles
 
