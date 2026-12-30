@@ -26,6 +26,7 @@ StepStatus = Literal["completed", "failed", "skipped", "cancelled"]
 RunStatus = Literal["completed", "failed", "cancelled"]
 ToolEventStatus = Literal["tool_completed", "tool_denied", "tool_failed"]
 FailureReason = Literal["provider_error", "render_error"]
+RETRY_OR_FAILURE = ("retrying", "failed")
 COPYWRITER_SYSTEM = "You are a copywriter. Return only the requested draft."
 REVIEWER_SYSTEM = "Review the draft against the brief. Give concise feedback only."
 
@@ -59,7 +60,7 @@ class WorkflowStep(BaseModel):
 class WorkflowStepEvent(BaseModel):
     run_id: UUID
     step: StepAgent
-    status: StepStatus | Literal["started", "progress"] | ToolEventStatus
+    status: StepStatus | Literal["started", "progress", "retrying"] | ToolEventStatus
     timestamp: datetime
     reason: FailureReason | DenialReason | None = None
     skills: list[str] | None = None
@@ -95,6 +96,7 @@ class AgentCall(BaseModel):
     model: str | None = None
     instructions: str = ""
     timeout_seconds: int = 90
+    max_retries: int = 0
 
 
 def agent_call(
@@ -110,13 +112,22 @@ def agent_call(
         model=profile.model,
         instructions=profile.instructions,
         timeout_seconds=profile.limits.timeout_seconds,
+        max_retries=profile.limits.max_retries,
     )
+
+
+class Retry(BaseModel):
+    """What a provider call reports before it tries again."""
+
+    on_retry: Callable[[], None]
+    cancelled: Callable[[], bool]
 
 
 class ReviewContext(BaseModel):
     skills: list[Skill]
     stats: TextStatsOutput | None = None
     call: AgentCall | None = None
+    retry: Retry | None = None
 
 
 def system_prompt(base: str, skills: list[Skill], instructions: str = "") -> str:
@@ -128,22 +139,39 @@ def system_prompt(base: str, skills: list[Skill], instructions: str = "") -> str
     return "\n\n".join(sections)
 
 
-async def call_model(call: AgentCall, base_system: str, prompt: str) -> Completion:
+async def call_model(
+    call: AgentCall, base_system: str, prompt: str, retry: Retry | None = None
+) -> Completion:
+    """Call the step's provider, retrying provider errors up to max_retries.
+
+    Only the provider call is repeated, so tools that use its output run once.
+    A cancelled run does not retry.
+    """
     provider = get_provider(call.provider)
-    return await asyncio.to_thread(
-        provider.complete,
-        system=system_prompt(base_system, call.skills, call.instructions),
-        prompt=prompt,
-        model=call.model,
-        timeout=call.timeout_seconds,
-    )
+    attempts_left = call.max_retries
+    while True:
+        try:
+            return await asyncio.to_thread(
+                provider.complete,
+                system=system_prompt(base_system, call.skills, call.instructions),
+                prompt=prompt,
+                model=call.model,
+                timeout=call.timeout_seconds,
+            )
+        except ProviderError:
+            if attempts_left == 0 or retry is None or retry.cancelled():
+                raise
+            attempts_left -= 1
+            retry.on_retry()
 
 
-async def write_draft(call: AgentCall, brief: str) -> Completion | None:
+async def write_draft(
+    call: AgentCall, brief: str, retry: Retry | None = None
+) -> Completion | None:
     """Draft with a model, or return None so the registered agent drafts instead."""
     if call.provider == SIMULATED_PROVIDER:
         return None
-    return await call_model(call, COPYWRITER_SYSTEM, brief)
+    return await call_model(call, COPYWRITER_SYSTEM, brief, retry)
 
 
 async def review_draft(
@@ -159,7 +187,7 @@ async def review_draft(
             f"{stats.characters} characters, {stats.lines} lines."
         )
     call = context.call or AgentCall(provider=provider, skills=context.skills)
-    return await call_model(call, REVIEWER_SYSTEM, prompt)
+    return await call_model(call, REVIEWER_SYSTEM, prompt, context.retry)
 
 
 def run_provider(calls: list[AgentCall]) -> str:
@@ -206,7 +234,7 @@ async def run_copy_review(
                 step=task_id,
                 status=status,
                 timestamp=datetime.now(UTC),
-                reason="provider_error" if status == "failed" else None,
+                reason="provider_error" if status in RETRY_OR_FAILURE else None,
                 skills=list(profiles[task_id].skills) if status == "started" else None,
             ).model_copy(update=details)
         )
@@ -233,7 +261,9 @@ async def run_copy_review(
 
     async def write(context: TaskContext) -> str:
         try:
-            completion = await write_draft(calls["copywriter"], context.input)
+            completion = await write_draft(
+                calls["copywriter"], context.input, retry_for("copywriter")
+            )
             if completion is None:
                 draft = (await copywriter.run(context.input)).draft
             else:
@@ -259,6 +289,7 @@ async def run_copy_review(
                     skills=skills["reviewer"],
                     stats=draft_stats[-1] if draft_stats else None,
                     call=calls["reviewer"],
+                    retry=retry_for("reviewer"),
                 ),
             )
         except ProviderError as exc:
@@ -270,6 +301,9 @@ async def run_copy_review(
 
     def cancelled() -> bool:
         return cancellation is not None and cancellation.is_set()
+
+    def retry_for(task_id: str) -> Retry:
+        return Retry(on_retry=lambda: emit(task_id, "retrying"), cancelled=cancelled)
 
     router = Router({"copywriter": write, "reviewer": review})
     results = await execute_plan(

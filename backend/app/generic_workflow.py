@@ -15,6 +15,8 @@ from app.orchestrator.router import Router
 from app.profiles import profile_skills
 from app.providers import ProviderError, TokenUsage
 from app.workflow import (
+    RETRY_OR_FAILURE,
+    Retry,
     WorkflowRun,
     WorkflowStep,
     WorkflowStepEvent,
@@ -69,7 +71,7 @@ async def run_graph(
                 step=task_id,
                 status=status,
                 timestamp=datetime.now(UTC),
-                reason="provider_error" if status == "failed" else None,
+                reason="provider_error" if status in RETRY_OR_FAILURE else None,
                 skills=[skill.id for skill in calls[task_id].skills]
                 if status == "started"
                 else None,
@@ -84,7 +86,13 @@ async def run_graph(
         system = f"You are {profile.name}. {profile.role}"
         try:
             completion = await call_model(
-                call, system, node_prompt(context.input, dict(context.outputs))
+                call,
+                system,
+                node_prompt(context.input, dict(context.outputs)),
+                Retry(
+                    on_retry=lambda: emit(context.task_id, "retrying"),
+                    cancelled=cancelled,
+                ),
             )
         except ProviderError as exc:
             raise TaskError from exc
