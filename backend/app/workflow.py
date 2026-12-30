@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -10,7 +10,13 @@ from app.agents import registered_agents
 from app.catalog import Catalog, get_catalog
 from app.copywriter import COPYWRITER_ID, OLLAMA_PROVIDER, SIMULATED_PROVIDER
 from app.orchestrator.executor import execute_plan
-from app.orchestrator.plan import TaskContext, TaskError, TaskSpec, WorkflowDefinition
+from app.orchestrator.plan import (
+    TaskContext,
+    TaskError,
+    TaskResult,
+    TaskSpec,
+    WorkflowDefinition,
+)
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
 from app.profiles import AgentProfile, profile_skills
@@ -23,7 +29,9 @@ from app.tools import DenialReason, TextStatsOutput, ToolDenied, ToolFailed, inv
 # workflow graph. "workflow" is kept for run-level events.
 StepAgent = Annotated[str, StringConstraints(pattern=SKILL_NAME_PATTERN, max_length=40)]
 StepStatus = Literal["completed", "failed", "skipped", "cancelled"]
-RunStatus = Literal["completed", "failed", "cancelled"]
+RunStatus = Literal["completed", "failed", "cancelled", "interrupted"]
+# "interrupted" and "resumed" are run-level events of the "workflow" step.
+EventStatus = Literal["started", "progress", "retrying", "interrupted", "resumed"]
 ToolEventStatus = Literal["tool_completed", "tool_denied", "tool_failed"]
 FailureReason = Literal["provider_error", "render_error"]
 RETRY_OR_FAILURE = ("retrying", "failed")
@@ -60,7 +68,7 @@ class WorkflowStep(BaseModel):
 class WorkflowStepEvent(BaseModel):
     run_id: UUID
     step: StepAgent
-    status: StepStatus | Literal["started", "progress", "retrying"] | ToolEventStatus
+    status: StepStatus | EventStatus | ToolEventStatus
     timestamp: datetime
     reason: FailureReason | DenialReason | None = None
     skills: list[str] | None = None
@@ -190,6 +198,14 @@ async def review_draft(
     return await call_model(call, REVIEWER_SYSTEM, prompt, context.retry)
 
 
+def finished_results(previous: Mapping[str, WorkflowStep]) -> dict[str, TaskResult]:
+    """The engine results of a resumed run's checkpointed steps."""
+    return {
+        task_id: TaskResult(task_id=task_id, status=step.status, output=step.output)
+        for task_id, step in previous.items()
+    }
+
+
 def run_provider(calls: list[AgentCall]) -> str:
     providers = {call.provider for call in calls}
     return providers.pop() if len(providers) == 1 else "mixed"
@@ -211,8 +227,12 @@ async def run_copy_review(
     record_event: Callable[[WorkflowStepEvent], None],
     cancellation: asyncio.Event | None = None,
     catalog: Catalog | None = None,
+    previous: Mapping[str, WorkflowStep] | None = None,
+    save_step: Callable[[WorkflowStep], None] | None = None,
 ) -> WorkflowRun:
+    """Run copy-review; ``previous`` holds the checkpoints of a resumed run."""
     copywriter = registered_agents()[COPYWRITER_ID]
+    previous = previous or {}
     catalog = catalog or get_catalog()
     profiles = {task.agent: catalog.profiles[task.agent] for task in COPY_REVIEW.tasks}
     skills = {
@@ -225,7 +245,11 @@ async def run_copy_review(
     }
     tool_uses: dict[str, list[ToolUse]] = {agent: [] for agent in profiles}
     usage: dict[str, TokenUsage | None] = {}
-    draft_stats: list[TextStatsOutput] = []
+    draft_stats: list[TextStatsOutput] = [
+        TextStatsOutput.model_validate(tool.output)
+        for tool in (previous["copywriter"].tools if "copywriter" in previous else [])
+        if tool.tool == "text_stats" and tool.status == "completed"
+    ]
 
     def emit(task_id: str, status: str, **details) -> None:
         record_event(
@@ -305,16 +329,10 @@ async def run_copy_review(
     def retry_for(task_id: str) -> Retry:
         return Retry(on_retry=lambda: emit(task_id, "retrying"), cancelled=cancelled)
 
-    router = Router({"copywriter": write, "reviewer": review})
-    results = await execute_plan(
-        build_plan(COPY_REVIEW, router.agents),
-        router,
-        input=brief,
-        on_status=emit,
-        cancelled=cancelled,
-    )
-    steps = [
-        WorkflowStep(
+    def step_of(result: TaskResult) -> WorkflowStep:
+        if result.task_id in previous:
+            return previous[result.task_id]
+        return WorkflowStep(
             agent=result.task_id,
             status=result.status,
             output=result.output,
@@ -325,8 +343,18 @@ async def run_copy_review(
             tools=tool_uses[result.task_id],
             usage=usage.get(result.task_id),
         )
-        for result in results
-    ]
+
+    router = Router({"copywriter": write, "reviewer": review})
+    results = await execute_plan(
+        build_plan(COPY_REVIEW, router.agents),
+        router,
+        input=brief,
+        on_status=emit,
+        cancelled=cancelled,
+        finished=finished_results(previous),
+        on_result=None if save_step is None else lambda r: save_step(step_of(r)),
+    )
+    steps = [step_of(result) for result in results]
     return WorkflowRun(
         run_id=run_id,
         provider=run_provider(list(calls.values())),

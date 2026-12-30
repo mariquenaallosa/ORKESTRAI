@@ -60,6 +60,7 @@ from app.workflow import (
     COPY_REVIEW,
     WorkflowRun,
     WorkflowRunSummary,
+    WorkflowStep,
     WorkflowStepEvent,
     run_copy_review,
 )
@@ -77,6 +78,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             raise ProfileError(f"Missing agent profile: {task.agent}.")
         if profiles[task.agent].status != "active":
             raise ProfileError(f"Disabled agent profile: {task.agent}.")
+    # Runs a stopped server left running wait for someone to resume them.
+    for run_id in storage.interrupt_running_runs(database()):
+        record_workflow_event(
+            WorkflowStepEvent(
+                run_id=run_id,
+                step="workflow",
+                status="interrupted",
+                timestamp=datetime.now(UTC),
+            )
+        )
     # Posts a stopped server left half published fail instead of retrying.
     for post in social_scheduler.recover_interrupted(database()):
         event_bus.notify(post.post_id)
@@ -498,17 +509,28 @@ class AcceptedWorkflowRun(BaseModel):
     run_id: UUID
 
 
+def checkpoint_saver(run_id: UUID) -> Callable[[WorkflowStep], None]:
+    return lambda step: storage.save_checkpoint(database(), run_id, step)
+
+
 async def execute_and_save_copy_review(
-    brief: str, run_id: UUID, cancellation: asyncio.Event | None = None
+    brief: str,
+    run_id: UUID,
+    cancellation: asyncio.Event | None = None,
+    previous: dict[str, WorkflowStep] | None = None,
 ) -> WorkflowRun:
-    storage.create_run(
-        database(), run_id=run_id, workflow_id=COPY_REVIEW.id, brief=brief
-    )
+    """Run copy-review; a resumed run passes its checkpoints as ``previous``."""
+    if previous is None:
+        storage.create_run(
+            database(), run_id=run_id, workflow_id=COPY_REVIEW.id, brief=brief
+        )
     run = await run_copy_review(
         brief,
         run_id=run_id,
         record_event=record_workflow_event,
         cancellation=cancellation,
+        previous=previous,
+        save_step=checkpoint_saver(run_id),
     )
     save_finished_run(run)
     return run
@@ -611,6 +633,14 @@ def finished_run(workflow_id: str, run_id: UUID) -> WorkflowRun:
         raise HTTPException(
             status_code=500, detail="Workflow result could not be saved."
         )
+    if run.status == "interrupted":
+        # Only the checkpointed steps exist; the provider is known at the end.
+        return WorkflowRun(
+            run_id=run.run_id,
+            provider=run.provider or "unknown",
+            status=run.status,
+            steps=list(storage.checkpoints(database(), run_id).values()),
+        )
     return WorkflowRun(
         run_id=run.run_id, provider=run.provider, status=run.status, steps=run.steps
     )
@@ -639,6 +669,54 @@ def cancel_run(workflow_id: str, run_id: UUID) -> Response:
     if run.status == "cancelled":
         return Response(status_code=200)
     raise HTTPException(status_code=409, detail="Workflow run already finished.")
+
+
+RESUME_RESPONSES = {
+    404: {"description": "Workflow run not found"},
+    409: {"description": "Workflow run is not interrupted"},
+}
+
+
+def claim_interrupted_run(workflow_id: str, run_id: UUID) -> Row:
+    """Move an interrupted run of this workflow back to running, or fail."""
+    run = workflow_run(workflow_id, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Workflow run not found.")
+    if not storage.claim_resume(database(), run_id):
+        raise HTTPException(
+            status_code=409, detail="Only interrupted runs can be resumed."
+        )
+    record_workflow_event(
+        WorkflowStepEvent(
+            run_id=run_id,
+            step="workflow",
+            status="resumed",
+            timestamp=datetime.now(UTC),
+        )
+    )
+    _background_runs[run_id] = asyncio.Event()
+    _run_workflows[run_id] = workflow_id
+    return run
+
+
+@app.post(
+    "/workflows/copy-review/runs/{run_id}/resume",
+    status_code=202,
+    responses=RESUME_RESPONSES,
+)
+async def resume_copy_review_run(
+    run_id: UUID, background_tasks: BackgroundTasks
+) -> AcceptedWorkflowRun:
+    run = claim_interrupted_run(COPY_REVIEW.id, run_id)
+    previous = storage.checkpoints(database(), run_id)
+    background_tasks.add_task(
+        run_in_background,
+        run_id,
+        execute_and_save_copy_review(
+            run.brief, run_id, _background_runs[run_id], previous
+        ),
+    )
+    return AcceptedWorkflowRun(run_id=run_id)
 
 
 @app.get(
@@ -977,6 +1055,7 @@ async def execute_and_save_graph(
     brief: str,
     run_id: UUID,
     cancellation: asyncio.Event | None = None,
+    previous: dict[str, WorkflowStep] | None = None,
 ) -> WorkflowRun:
     run = await run_graph(
         graph,
@@ -984,6 +1063,8 @@ async def execute_and_save_graph(
         run_id=run_id,
         record_event=record_workflow_event,
         cancellation=cancellation,
+        previous=previous,
+        save_step=checkpoint_saver(run_id),
     )
     save_finished_run(run)
     return run
@@ -1026,6 +1107,43 @@ async def start_graph_run(
     _background_runs[run_id] = asyncio.Event()
     _run_workflows[run_id] = workflow_id
     background_tasks.add_task(execute_background_graph, graph, request.brief, run_id)
+    return AcceptedWorkflowRun(run_id=run_id)
+
+
+def graph_version(workflow_id: str, version: int | None) -> workflow_defs.WorkflowGraph:
+    """The saved graph as it was at a version, for resuming a run on it."""
+    current = workflow_errors(lambda: workflow_defs.get_workflow(workflow_id))
+    if version is None or current.version == version:
+        return current
+    for graph in workflow_errors(lambda: workflow_defs.list_versions(workflow_id)):
+        if graph.version == version:
+            return graph
+    raise HTTPException(
+        status_code=409,
+        detail="The workflow version this run started with is no longer available.",
+    )
+
+
+@app.post(GRAPH_RUNS + "/{run_id}/resume", status_code=202, responses=RESUME_RESPONSES)
+async def resume_graph_run(
+    workflow_id: str, run_id: UUID, background_tasks: BackgroundTasks
+) -> AcceptedWorkflowRun:
+    saved_workflow_id(workflow_id)
+    row = workflow_run(workflow_id, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Workflow run not found.")
+    # Find the graph before claiming, so a missing version leaves the run
+    # interrupted.
+    graph = graph_version(workflow_id, row.workflow_version)
+    run = claim_interrupted_run(workflow_id, run_id)
+    previous = storage.checkpoints(database(), run_id)
+    background_tasks.add_task(
+        run_in_background,
+        run_id,
+        execute_and_save_graph(
+            graph, run.brief, run_id, _background_runs[run_id], previous
+        ),
+    )
     return AcceptedWorkflowRun(run_id=run_id)
 
 

@@ -26,8 +26,8 @@ Approved scope (proposal accepted with "si", 2026-12-30). Acceptance criteria qu
 
 - [x] T1 S1 provider registry, openai-compatible adapter, loopback guard, model listing, token usage · inline · 37e790d
 - [x] T2 S4 retries on provider errors · inline · 3899b88
-- [x] T3 S2/S3 migration 0007: `interrupted` run status and `run_checkpoints` table · inline · Risk item 1 (own commit) · (this commit)
-- [ ] T4 S2/S3 checkpoints, startup sweep, resume endpoints with a single-winner guard · inline · Risk item 4
+- [x] T3 S2/S3 migration 0007: `interrupted` run status and `run_checkpoints` table · inline · Risk item 1 (own commit) · 8082be8
+- [x] T4 S2/S3 checkpoints, startup sweep, resume endpoints with a single-winner guard · inline · Risk item 4 · (this commit)
 - [ ] T5 S5 frontend: interrupted status, Resume button, openai-compatible provider option · inline
 - [ ] T6 S6 docs, ADR 0010, acceptance in temp dirs · inline
 
@@ -39,3 +39,4 @@ Approved scope (proposal accepted with "si", 2026-12-30). Acceptance criteria qu
 - L4 (2026-12-30) T1: providers.py registry (ollama, openai-compatible), loopback guard at startup, on the models endpoint and on calls; GET /providers and /providers/{id}/models; usage on steps, omitted when the provider reports none so existing step shapes are unchanged. Two tests moved from the old seams (call_ollama, workflow.generate_draft) to call_model and OllamaProvider.complete. Suite 296 passed.
 - L5 (2026-12-30) T2: call_model retries ProviderError up to max_retries, emitting a "retrying" event (reason provider_error) before each new attempt; no retry once cancelled; tools run once after the draft. S4 wording "dos eventos de intento" is met as started + retrying for the two attempts. Suite 302 passed.
 - L6 (2026-12-30) T3: migration 0007 rebuilds workflow_runs with 'interrupted' in its CHECK through batch copy_from, copying workflow_events aside and restoring them in the same transaction because the drop cascades; adds run_checkpoints. Downgrade maps interrupted to failed. Test compares every run and event row both ways and runs PRAGMA foreign_key_check. Suite 303 passed.
+- L7 (2026-12-30) T4: executor takes finished results and an on_result hook; copy-review and graphs checkpoint each final step and reuse checkpoints (copy-review also restores the draft's text_stats for the reviewer). Startup marks running runs interrupted with a workflow 'interrupted' event; GET/list show interrupted runs with checkpointed steps and provider 'unknown' until they finish. Resume endpoints for copy-review and saved graphs (graph resumes on its start version, 409 if that version is gone); claim is a status-guarded UPDATE so concurrent resumes give 202 + 409; create-reel has no resume route (404). RDD assessment deferred to the end of the feature so the target does not go stale. Suite 312 passed.

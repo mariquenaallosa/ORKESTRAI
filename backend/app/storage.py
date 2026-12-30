@@ -4,11 +4,19 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import Engine, Row, func, insert, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.models import FINISHED_RUN_STATUSES, workflow_events, workflow_runs
-from app.workflow import WorkflowRun, WorkflowStepEvent
+from app.models import (
+    FINISHED_RUN_STATUSES,
+    run_checkpoints,
+    workflow_events,
+    workflow_runs,
+)
+from app.workflow import WorkflowRun, WorkflowStep, WorkflowStepEvent
 
-TERMINAL_RUN_STATUSES = (*FINISHED_RUN_STATUSES, "result_unavailable")
+# Runs that record no further events until someone resumes them.
+LISTED_RUN_STATUSES = (*FINISHED_RUN_STATUSES, "interrupted")
+TERMINAL_RUN_STATUSES = (*LISTED_RUN_STATUSES, "result_unavailable")
 
 
 def create_run(
@@ -64,6 +72,75 @@ def get_run(engine: Engine, run_id: UUID) -> Row | None:
         ).first()
 
 
+def save_checkpoint(engine: Engine, run_id: UUID, step: WorkflowStep) -> None:
+    """Save a step's final result as soon as it finishes."""
+    values = {
+        "run_id": str(run_id),
+        "task_id": step.agent,
+        "step": step.model_dump(mode="json"),
+        "saved_at": datetime.now(UTC),
+    }
+    statement = sqlite_insert(run_checkpoints).values(**values)
+    with engine.begin() as connection:
+        connection.execute(
+            statement.on_conflict_do_update(
+                index_elements=["run_id", "task_id"],
+                set_={"step": values["step"], "saved_at": values["saved_at"]},
+            )
+        )
+
+
+def checkpoints(engine: Engine, run_id: UUID) -> dict[str, WorkflowStep]:
+    """A run's checkpointed steps, in the order they finished."""
+    with engine.connect() as connection:
+        rows = connection.execute(
+            select(run_checkpoints.c.task_id, run_checkpoints.c.step)
+            .where(run_checkpoints.c.run_id == str(run_id))
+            .order_by(run_checkpoints.c.saved_at)
+        )
+        return {row.task_id: WorkflowStep.model_validate(row.step) for row in rows}
+
+
+def interrupt_running_runs(engine: Engine) -> list[UUID]:
+    """Mark every running run as interrupted; called before the server serves.
+
+    Background runs live in the server process, so at startup any run still
+    marked running was stopped by a crash or restart. This assumes one server
+    process per database.
+    """
+    with engine.begin() as connection:
+        run_ids = list(
+            connection.execute(
+                select(workflow_runs.c.run_id).where(
+                    workflow_runs.c.status == "running"
+                )
+            ).scalars()
+        )
+        connection.execute(
+            update(workflow_runs)
+            .where(
+                workflow_runs.c.run_id.in_(run_ids),
+                workflow_runs.c.status == "running",
+            )
+            .values(status="interrupted", finished_at=datetime.now(UTC))
+        )
+    return [UUID(run_id) for run_id in run_ids]
+
+
+def claim_resume(engine: Engine, run_id: UUID) -> bool:
+    """Move an interrupted run back to running; only one caller can win."""
+    with engine.begin() as connection:
+        result = connection.execute(
+            update(workflow_runs)
+            .where(
+                workflow_runs.c.run_id == str(run_id),
+                workflow_runs.c.status == "interrupted",
+            )
+            .values(status="running", finished_at=None)
+        )
+    return result.rowcount == 1
+
+
 def list_finished_runs(
     engine: Engine, workflow_id: str, client_id: str | None = None
 ) -> list[Row]:
@@ -71,10 +148,11 @@ def list_finished_runs(
     query = select(
         workflow_runs.c.run_id,
         workflow_runs.c.status,
-        workflow_runs.c.provider,
+        # An interrupted run learns its provider only when it finishes.
+        func.coalesce(workflow_runs.c.provider, "unknown").label("provider"),
         workflow_runs.c.brief,
     ).where(
-        workflow_runs.c.status.in_(FINISHED_RUN_STATUSES),
+        workflow_runs.c.status.in_(LISTED_RUN_STATUSES),
         workflow_runs.c.workflow_id == workflow_id,
     )
     if client_id is not None:

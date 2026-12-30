@@ -1,7 +1,7 @@
 """Run a saved workflow graph: each node runs its agent's profile."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -9,7 +9,7 @@ from app.agents import registered_agents
 from app.catalog import Catalog, get_catalog
 from app.copywriter import COPYWRITER_ID, SIMULATED_PROVIDER
 from app.orchestrator.executor import execute_plan
-from app.orchestrator.plan import TaskContext, TaskError
+from app.orchestrator.plan import TaskContext, TaskError, TaskResult
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
 from app.profiles import profile_skills
@@ -22,6 +22,7 @@ from app.workflow import (
     WorkflowStepEvent,
     agent_call,
     call_model,
+    finished_results,
     run_provider,
     workflow_status,
 )
@@ -47,9 +48,15 @@ async def run_graph(
     record_event: Callable[[WorkflowStepEvent], None],
     cancellation: asyncio.Event | None = None,
     catalog: Catalog | None = None,
+    previous: Mapping[str, WorkflowStep] | None = None,
+    save_step: Callable[[WorkflowStep], None] | None = None,
 ) -> GraphRun:
-    """Run a validated graph; callers check it with ``validation_errors`` first."""
+    """Run a validated graph; callers check it with ``validation_errors`` first.
+
+    ``previous`` holds the checkpoints of a resumed run.
+    """
     catalog = catalog or get_catalog()
+    previous = previous or {}
     definition = to_definition(graph)
     agents = {task.agent for task in definition.tasks}
     global_provider = registered_agents()[COPYWRITER_ID].provider
@@ -102,16 +109,10 @@ async def run_graph(
     def cancelled() -> bool:
         return cancellation is not None and cancellation.is_set()
 
-    router = Router({agent: run_node for agent in agents})
-    results = await execute_plan(
-        build_plan(definition, router.agents),
-        router,
-        input=brief,
-        on_status=emit,
-        cancelled=cancelled,
-    )
-    steps = [
-        WorkflowStep(
+    def step_of(result: TaskResult) -> WorkflowStep:
+        if result.task_id in previous:
+            return previous[result.task_id]
+        return WorkflowStep(
             agent=result.task_id,
             status=result.status,
             output=result.output,
@@ -120,8 +121,18 @@ async def run_graph(
             else [skill.id for skill in calls[result.task_id].skills],
             usage=usage.get(result.task_id),
         )
-        for result in results
-    ]
+
+    router = Router({agent: run_node for agent in agents})
+    results = await execute_plan(
+        build_plan(definition, router.agents),
+        router,
+        input=brief,
+        on_status=emit,
+        cancelled=cancelled,
+        finished=finished_results(previous),
+        on_result=None if save_step is None else lambda r: save_step(step_of(r)),
+    )
+    steps = [step_of(result) for result in results]
     return GraphRun(
         run_id=run_id,
         provider=run_provider(list(calls.values())),
