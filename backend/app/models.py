@@ -33,7 +33,7 @@ workflow_runs = Table(
     Column("finished_at", DateTime(timezone=True)),
     CheckConstraint(
         "status IN ('running', 'completed', 'failed', 'cancelled', "
-        "'result_unavailable')",
+        "'result_unavailable', 'interrupted')",
         name="ck_workflow_runs_status",
     ),
 )
@@ -59,6 +59,23 @@ workflow_events = Table(
     Column("tool", String),
     # Render progress from 0 to 1, on progress events only.
     Column("progress", Float),
+)
+
+# A finished step of a run, saved as soon as it finishes so an interrupted run
+# can resume without repeating it.
+run_checkpoints = Table(
+    "run_checkpoints",
+    metadata,
+    Column(
+        "run_id",
+        String(36),
+        ForeignKey("workflow_runs.run_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("task_id", String, primary_key=True),
+    # The WorkflowStep as JSON: status, output, skills, tools and usage.
+    Column("step", JSON, nullable=False),
+    Column("saved_at", DateTime(timezone=True), nullable=False),
 )
 
 POST_STATUSES = (

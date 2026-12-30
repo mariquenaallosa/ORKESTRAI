@@ -25,8 +25,8 @@ Approved scope (proposal accepted with "si", 2026-12-30). Acceptance criteria qu
 ## Tasks
 
 - [x] T1 S1 provider registry, openai-compatible adapter, loopback guard, model listing, token usage · inline · 37e790d
-- [x] T2 S4 retries on provider errors · inline · (this commit)
-- [ ] T3 S2/S3 migration 0007: `interrupted` run status and `run_checkpoints` table · inline · Risk item 1 (own commit)
+- [x] T2 S4 retries on provider errors · inline · 3899b88
+- [x] T3 S2/S3 migration 0007: `interrupted` run status and `run_checkpoints` table · inline · Risk item 1 (own commit) · (this commit)
 - [ ] T4 S2/S3 checkpoints, startup sweep, resume endpoints with a single-winner guard · inline · Risk item 4
 - [ ] T5 S5 frontend: interrupted status, Resume button, openai-compatible provider option · inline
 - [ ] T6 S6 docs, ADR 0010, acceptance in temp dirs · inline
@@ -38,3 +38,4 @@ Approved scope (proposal accepted with "si", 2026-12-30). Acceptance criteria qu
 - L3 (2026-12-30) Design note: the simulated provider keeps its existing canned outputs per call site; the registry holds the model providers. Token usage is stored on the step (steps JSON and checkpoints) rather than on events, which have no column for it.
 - L4 (2026-12-30) T1: providers.py registry (ollama, openai-compatible), loopback guard at startup, on the models endpoint and on calls; GET /providers and /providers/{id}/models; usage on steps, omitted when the provider reports none so existing step shapes are unchanged. Two tests moved from the old seams (call_ollama, workflow.generate_draft) to call_model and OllamaProvider.complete. Suite 296 passed.
 - L5 (2026-12-30) T2: call_model retries ProviderError up to max_retries, emitting a "retrying" event (reason provider_error) before each new attempt; no retry once cancelled; tools run once after the draft. S4 wording "dos eventos de intento" is met as started + retrying for the two attempts. Suite 302 passed.
+- L6 (2026-12-30) T3: migration 0007 rebuilds workflow_runs with 'interrupted' in its CHECK through batch copy_from, copying workflow_events aside and restoring them in the same transaction because the drop cascades; adds run_checkpoints. Downgrade maps interrupted to failed. Test compares every run and event row both ways and runs PRAGMA foreign_key_check. Suite 303 passed.
