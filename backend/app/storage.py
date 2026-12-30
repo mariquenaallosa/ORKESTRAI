@@ -101,6 +101,19 @@ def checkpoints(engine: Engine, run_id: UUID) -> dict[str, WorkflowStep]:
         return {row.task_id: WorkflowStep.model_validate(row.step) for row in rows}
 
 
+def resumable_checkpoints(engine: Engine, run_id: UUID) -> dict[str, WorkflowStep]:
+    """The checkpoints a resume reuses: completed steps only.
+
+    A cancelled, skipped or failed step of an interrupted run runs again, so a
+    crash right after a cancel does not leave the resumed run without them.
+    """
+    return {
+        task_id: step
+        for task_id, step in checkpoints(engine, run_id).items()
+        if step.status == "completed"
+    }
+
+
 def interrupt_running_runs(engine: Engine) -> list[UUID]:
     """Mark every running run as interrupted; called before the server serves.
 

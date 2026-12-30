@@ -45,6 +45,9 @@ def rebuild_runs(statuses: str) -> None:
     through ON DELETE CASCADE, so the events are copied aside and restored in
     the same transaction.
     """
+    # SQLite may keep a CREATE TABLE from a failed earlier attempt, which
+    # would block every retry.
+    op.execute(f"DROP TABLE IF EXISTS {EVENTS_BACKUP}")
     op.execute(
         f"CREATE TABLE {EVENTS_BACKUP} ("
         "run_id VARCHAR(36) NOT NULL, sequence INTEGER NOT NULL, "

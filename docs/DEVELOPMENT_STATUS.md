@@ -247,7 +247,7 @@ retry.
 Each finished step is saved as a checkpoint (migration `0007`, which also adds
 the `interrupted` run status). At startup, runs left `running` become
 `interrupted`, and copy-review and saved workflows can be resumed: only the
-unfinished steps run again. The Control Center shows interrupted runs with a
+steps that had not completed run again. The Control Center shows interrupted runs with a
 Resume button. See [ADR 0010](adr/0010-providers-and-recovery.md).
 
 Not included yet: cloud providers (they need credentials and explicit

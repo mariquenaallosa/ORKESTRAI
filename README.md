@@ -254,8 +254,8 @@ until it finishes.
 curl -X POST http://127.0.0.1:8000/workflows/copy-review/runs/$RUN_ID/resume
 ```
 
-Resume returns `202` and runs only the steps that had not finished, reusing
-the saved ones; the event log continues with a `resumed` event. Saved
+Resume returns `202` and runs only the steps that had not completed, reusing
+the completed ones (a cancelled, skipped, or failed step runs again); the event log continues with a `resumed` event. Saved
 workflows resume with `POST /workflows/{workflow_id}/runs/{run_id}/resume`,
 on the workflow version the run started with (`409` if that version is gone).
 A run that is not interrupted returns `409`, and only one of two simultaneous

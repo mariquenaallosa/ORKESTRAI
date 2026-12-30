@@ -241,3 +241,33 @@ def test_create_reel_runs_are_marked_interrupted_but_not_resumed():
     assert call("POST", f"/workflows/create-reel/runs/{run_id}/resume").status_code == (
         404
     )
+
+
+@pytest.mark.parametrize("status", ["cancelled", "skipped", "failed"])
+def test_a_step_that_did_not_complete_runs_again_on_resume(status):
+    run_id = uuid4()
+    storage.create_run(
+        main.database(), run_id=run_id, workflow_id="copy-review", brief="Ad."
+    )
+    for agent, step_status in (("copywriter", "completed"), ("reviewer", status)):
+        storage.save_checkpoint(
+            main.database(),
+            run_id,
+            workflow.WorkflowStep(
+                agent=agent,
+                status=step_status,
+                output="Saved draft" if agent == "copywriter" else None,
+                skills=[],
+            ),
+        )
+    restart()
+
+    assert call("POST", f"{RUNS}/{run_id}/resume").status_code == 202
+
+    run = call("GET", f"{RUNS}/{run_id}").json()
+    assert run["status"] == "completed"
+    assert [(step["agent"], step["status"]) for step in run["steps"]] == [
+        ("copywriter", "completed"),
+        ("reviewer", "completed"),
+    ]
+    assert run["steps"][0]["output"] == "Saved draft"

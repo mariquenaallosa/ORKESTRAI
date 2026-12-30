@@ -55,7 +55,10 @@ tests.
     `interrupted` event.
   - Resume claims the run with an UPDATE guarded by `status = 'interrupted'`,
     so only one of two simultaneous requests wins. It then runs the workflow
-    with the checkpoints.
+    with the completed checkpoints; cancelled, skipped, or failed steps run
+    again.
+  - Migration `0007` drops a leftover events backup table before creating it,
+    because SQLite can keep that CREATE TABLE after a failed attempt.
   - Saved graphs resume on the version their run started with.
   - Create-reel runs are not resumed, because a render writes files that a
     partial run may have left half written.

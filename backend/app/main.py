@@ -708,7 +708,7 @@ async def resume_copy_review_run(
     run_id: UUID, background_tasks: BackgroundTasks
 ) -> AcceptedWorkflowRun:
     run = claim_interrupted_run(COPY_REVIEW.id, run_id)
-    previous = storage.checkpoints(database(), run_id)
+    previous = storage.resumable_checkpoints(database(), run_id)
     background_tasks.add_task(
         run_in_background,
         run_id,
@@ -1136,7 +1136,7 @@ async def resume_graph_run(
     # interrupted.
     graph = graph_version(workflow_id, row.workflow_version)
     run = claim_interrupted_run(workflow_id, run_id)
-    previous = storage.checkpoints(database(), run_id)
+    previous = storage.resumable_checkpoints(database(), run_id)
     background_tasks.add_task(
         run_in_background,
         run_id,

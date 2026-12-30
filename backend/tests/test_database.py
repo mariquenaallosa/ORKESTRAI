@@ -373,3 +373,59 @@ def test_interrupted_status_migration_keeps_runs_and_events_both_ways(tmp_path):
         with pytest.raises(IntegrityError), connection.begin_nested():
             set_status(connection, "interrupted")
     engine.dispose()
+
+
+def test_a_failed_0007_upgrade_can_be_retried(tmp_path):
+    from alembic import command
+    from alembic.config import Config
+
+    from app.database import ALEMBIC_DIR, create_database_engine, migrate
+
+    run_id = "0b0e9f3a-1111-4222-8333-94445555bbbb"
+    engine = create_database_engine(tmp_path / "retry.db")
+    config = Config()
+    config.set_main_option("script_location", str(ALEMBIC_DIR))
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0006")
+        connection.execute(
+            text(
+                "INSERT INTO workflow_runs (run_id, workflow_id, brief, status, "
+                f"created_at) VALUES ('{run_id}', 'copy-review', 'Brief', "
+                "'completed', '2026-12-24 10:00:00')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO workflow_events (run_id, sequence, step, status, "
+                f"timestamp) VALUES ('{run_id}', 1, 'copywriter', 'started', "
+                "'2026-12-24T10:00:00+00:00')"
+            )
+        )
+        # Makes restoring the events fail, as a full disk would.
+        connection.execute(
+            text(
+                "CREATE TRIGGER block_restore BEFORE INSERT ON workflow_events "
+                "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+            )
+        )
+
+    with pytest.raises(Exception, match="disk full"):
+        migrate(engine)
+    with engine.begin() as connection:
+        connection.execute(text("DROP TRIGGER block_restore"))
+
+    migrate(engine)
+
+    with engine.connect() as connection:
+        context = MigrationContext.configure(connection)
+        assert context.get_current_revision() == "0007"
+        assert (
+            connection.execute(text("SELECT count(*) FROM workflow_events")).scalar()
+            == 1
+        )
+        leftovers = connection.execute(
+            text("SELECT name FROM sqlite_master WHERE name LIKE '_workflow_events%'")
+        ).all()
+        assert leftovers == []
+    engine.dispose()
