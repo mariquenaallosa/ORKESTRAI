@@ -6,6 +6,7 @@ import pytest
 from httpx2 import ASGITransport, AsyncClient
 
 from app import main
+from app.providers import Completion
 from tests.conftest import saved_events, saved_run
 
 
@@ -230,10 +231,10 @@ def test_a_run_is_cancelled_only_through_its_own_workflow(monkeypatch):
             cancelled_through[path] = response.status_code
         response = await client.post(f"/workflows/launch/runs/{run_id}/cancel")
         cancelled_through["launch"] = response.status_code
-        return "Draft"
+        return Completion("Draft")
 
     monkeypatch.setenv("ORKESTRAI_PROVIDER", "ollama")
-    monkeypatch.setattr("app.generic_workflow.call_ollama", blocked_node)
+    monkeypatch.setattr("app.generic_workflow.call_model", blocked_node)
 
     async def scenario():
         global client

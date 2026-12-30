@@ -1,0 +1,38 @@
+# Phase 13: Providers, checkpoints and recovery
+
+Objective: pluggable local model providers (simulated, Ollama, OpenAI-compatible on loopback), per-step checkpoints, recovery of interrupted runs, and retries.
+Branch: feat/providers-recovery · Delivery: ask-on-risk · Runners: `uv run --locked pytest` (backend), `npm test` / lint / tsc / build (frontend).
+
+## Specs
+
+Approved scope (proposal accepted with "si", 2026-12-30). Acceptance criteria quoted verbatim from the approved proposal:
+
+- S1 Provider adapters: a `Provider` protocol with a registry; providers `simulated`, `ollama` and `openai-compatible` (LM Studio, llama.cpp, vLLM). Base URL configurable by environment variable, "pero solo se aceptarían direcciones loopback". No API keys. Token usage saved when the provider reports it. An endpoint lists the models of each provider.
+  - "Un paso con `openai-compatible` contra un servidor local falso devuelve texto y guarda los tokens."
+  - "Una URL base no loopback devuelve 422 o falla al cargar."
+- S2 Checkpoints: the result of each step is saved as soon as it finishes (migration `0007`).
+- S3 Recovery: at startup, runs left `running` become `interrupted`; `POST /workflows/runs/{id}/resume` runs only the missing steps using the checkpointed results; applies to copy-review and saved workflows; `create-reel` is marked `interrupted` but is not resumed.
+  - "Si se mata el proceso a mitad de una ejecución, al reiniciar queda `interrupted`."
+  - "Un resume ejecuta solo los pasos que faltan, y el resultado final coincide con el de una ejecución sin cortes."
+  - "Dos resumes simultáneos de la misma ejecución producen una sola reanudación."
+- S4 Retries: `limits.max_retries` applies to provider errors only, before any tool runs; each retry records an event.
+  - "Con `max_retries=2`, un proveedor que falla una vez y después responde completa el paso, con dos eventos de intento."
+- S5 Frontend: a "Resume" button in the run detail and the `interrupted` status.
+- S6 Docs: README, DEVELOPMENT_STATUS, ADR 0010 (providers and recovery, including the LangGraph evaluation).
+  - "Todos los tests actuales siguen pasando."
+- Out of scope (approved): LangGraph adoption, MCP, parallel and conditional nodes, cloud providers, token streaming.
+
+## Tasks
+
+- [ ] T1 S1 provider registry, openai-compatible adapter, loopback guard, model listing, token usage · inline
+- [ ] T2 S4 retries on provider errors · inline
+- [ ] T3 S2/S3 migration 0007: `interrupted` run status and `run_checkpoints` table · inline · Risk item 1 (own commit)
+- [ ] T4 S2/S3 checkpoints, startup sweep, resume endpoints with a single-winner guard · inline · Risk item 4
+- [ ] T5 S5 frontend: interrupted status, Resume button, openai-compatible provider option · inline
+- [ ] T6 S6 docs, ADR 0010, acceptance in temp dirs · inline
+
+## Log
+
+- L1 (2026-12-30) User: "arma fase 13", then "si" to the proposal (recorte: adaptadores de proveedor, checkpoints, recuperación, reintentos; fuera: LangGraph, MCP, nodos paralelos/condicionales, proveedores cloud, streaming).
+- L2 (2026-12-30) Map: providers are string literals with `if provider != "ollama"` dispatch in workflow.py, generic_workflow.py; ollama.py hard-codes 127.0.0.1:11434; no token usage; executor sequential; step results saved only at the end; interrupted runs stay `running`; `max_retries` stored but unused. Migration risk: rebuilding `workflow_runs` to change its CHECK drops the table, and `workflow_events` cascades on delete with foreign keys ON, so the migration must preserve events explicitly.
+- L3 (2026-12-30) Design note: the simulated provider keeps its existing canned outputs per call site; the registry holds the model providers. Token usage is stored on the step (steps JSON and checkpoints) rather than on events, which have no column for it.

@@ -9,6 +9,7 @@ from app import catalog, main, workflow
 from app.agents import RegisteredAgent
 from app.copywriter import run_copywriter
 from app.profiles import AgentProfile, ProfileError
+from app.providers import Completion, OllamaProvider
 from app.tools import TextStatsOutput, ToolDenied, invoke_tool
 from tests.conftest import saved_events
 
@@ -397,11 +398,11 @@ def test_ollama_steps_receive_skill_instructions(monkeypatch):
     monkeypatch.setenv("ORKESTRAI_PROVIDER", "ollama")
     calls = []
 
-    def generate(prompt, *, system, **_settings):
+    def complete(_provider, *, system, prompt, **_settings):
         calls.append((prompt, system))
-        return f"Output {len(calls)}"
+        return Completion(f"Output {len(calls)}")
 
-    monkeypatch.setattr(workflow, "generate_draft", generate)
+    monkeypatch.setattr(OllamaProvider, "complete", complete)
 
     run = post_run().json()
 

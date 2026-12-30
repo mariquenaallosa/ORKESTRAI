@@ -7,19 +7,19 @@ from uuid import UUID
 
 from app.agents import registered_agents
 from app.catalog import Catalog, get_catalog
-from app.copywriter import COPYWRITER_ID, OLLAMA_PROVIDER
-from app.ollama import OllamaError
+from app.copywriter import COPYWRITER_ID, SIMULATED_PROVIDER
 from app.orchestrator.executor import execute_plan
 from app.orchestrator.plan import TaskContext, TaskError
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
 from app.profiles import profile_skills
+from app.providers import ProviderError, TokenUsage
 from app.workflow import (
     WorkflowRun,
     WorkflowStep,
     WorkflowStepEvent,
     agent_call,
-    call_ollama,
+    call_model,
     run_provider,
     workflow_status,
 )
@@ -60,6 +60,7 @@ async def run_graph(
         for task in definition.tasks
     }
     node_agents = {task.id: task.agent for task in definition.tasks}
+    usage: dict[str, TokenUsage | None] = {}
 
     def emit(task_id: str, status: str) -> None:
         record_event(
@@ -78,15 +79,17 @@ async def run_graph(
     async def run_node(context: TaskContext) -> str:
         profile = catalog.profiles[node_agents[context.task_id]]
         call = calls[context.task_id]
-        if call.provider != OLLAMA_PROVIDER:
+        if call.provider == SIMULATED_PROVIDER:
             return f"Sample output from {profile.name} (not AI-generated)."
         system = f"You are {profile.name}. {profile.role}"
         try:
-            return await call_ollama(
+            completion = await call_model(
                 call, system, node_prompt(context.input, dict(context.outputs))
             )
-        except OllamaError as exc:
+        except ProviderError as exc:
             raise TaskError from exc
+        usage[context.task_id] = completion.usage
+        return completion.text
 
     def cancelled() -> bool:
         return cancellation is not None and cancellation.is_set()
@@ -107,6 +110,7 @@ async def run_graph(
             skills=[]
             if result.status == "skipped"
             else [skill.id for skill in calls[result.task_id].skills],
+            usage=usage.get(result.task_id),
         )
         for result in results
     ]

@@ -12,6 +12,13 @@ REPO_PROFILES = catalog.PROFILES_DIR
 
 
 @pytest.fixture(autouse=True)
+def default_provider_urls(monkeypatch):
+    """Ignore provider URLs set in the developer's environment."""
+    monkeypatch.delenv("ORKESTRAI_OLLAMA_URL", raising=False)
+    monkeypatch.delenv("ORKESTRAI_OPENAI_COMPATIBLE_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def database(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("database") / "orkestrai.db"
     monkeypatch.setattr(main, "DATABASE_PATH", path)

@@ -28,6 +28,7 @@ from app import (
     agent_admin,
     captions,
     clients,
+    providers,
     social,
     storage,
     teams,
@@ -42,7 +43,6 @@ from app.copywriter import COPYWRITER_ID, CopywriterBrief, CopywriterRun
 from app.database import get_engine
 from app.events import EventBus
 from app.generic_workflow import GraphRun, run_graph
-from app.ollama import OllamaError
 from app.profiles import AgentProfile, ProfileError
 from app.reel import (
     CREATE_REEL,
@@ -67,6 +67,8 @@ from app.workflow import (
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Fail at startup when a provider's base URL would leave the machine.
+    providers.check_configuration()
     # Fail at startup when an agent profile is invalid, assigns unknown items,
     # or is missing for an agent the workflow needs.
     profiles = get_catalog().profiles
@@ -161,6 +163,55 @@ async def get_skill(skill_id: str) -> Skill:
 @app.get("/tools")
 async def list_tools() -> list[dict[str, Any]]:
     return [tool.describe() for tool in TOOLS.values()]
+
+
+class ProviderInfo(BaseModel):
+    id: str
+    base_url: str | None
+
+
+class ModelList(BaseModel):
+    models: list[str]
+
+
+@app.get("/providers")
+def list_providers() -> list[ProviderInfo]:
+    return [
+        ProviderInfo(
+            id=provider_id,
+            base_url=providers.MODEL_PROVIDERS[provider_id].base_url()
+            if provider_id in providers.MODEL_PROVIDERS
+            else None,
+        )
+        for provider_id in providers.PROVIDER_IDS
+    ]
+
+
+@app.get(
+    "/providers/{provider_id}/models",
+    responses={
+        404: {"description": "Provider not found"},
+        422: {"description": "Provider base URL is not loopback"},
+        502: {"description": "The provider did not list its models"},
+    },
+)
+def list_provider_models(provider_id: str) -> ModelList:
+    if provider_id == providers.SIMULATED:
+        return ModelList(models=[])
+    provider = providers.MODEL_PROVIDERS.get(provider_id)
+    if provider is None:
+        raise HTTPException(status_code=404, detail="Provider not found.")
+    try:
+        return ModelList(
+            models=provider.list_models(timeout=providers.LIST_MODELS_TIMEOUT_SECONDS)
+        )
+    except providers.ProviderNotConfigured as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except providers.ProviderError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"The {provider_id} server did not list its models.",
+        ) from exc
 
 
 @app.get("/agent-profiles")
@@ -424,7 +475,7 @@ def upload_client_asset(client_id: str, kind: str, file: UploadFile) -> clients.
 async def create_copywriter_run(request: CopywriterBrief) -> CopywriterRun:
     try:
         run = await registered_agents()[COPYWRITER_ID].run(request.brief)
-    except OllamaError as exc:
+    except providers.ProviderError as exc:
         raise HTTPException(
             status_code=502, detail="Ollama could not generate a draft."
         ) from exc

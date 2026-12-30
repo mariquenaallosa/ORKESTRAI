@@ -4,17 +4,17 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StringConstraints, model_serializer
 
 from app.agents import registered_agents
 from app.catalog import Catalog, get_catalog
-from app.copywriter import COPYWRITER_ID, OLLAMA_PROVIDER
-from app.ollama import OllamaError, generate_draft
+from app.copywriter import COPYWRITER_ID, OLLAMA_PROVIDER, SIMULATED_PROVIDER
 from app.orchestrator.executor import execute_plan
 from app.orchestrator.plan import TaskContext, TaskError, TaskSpec, WorkflowDefinition
 from app.orchestrator.planner import build_plan
 from app.orchestrator.router import Router
 from app.profiles import AgentProfile, profile_skills
+from app.providers import Completion, ProviderError, TokenUsage, get_provider
 from app.skills import SKILL_NAME_PATTERN, Skill
 from app.tools import DenialReason, TextStatsOutput, ToolDenied, ToolFailed, invoke_tool
 
@@ -44,6 +44,16 @@ class WorkflowStep(BaseModel):
     # Runs saved before skills and tools existed load with empty lists.
     skills: list[str] = []
     tools: list[ToolUse] = []
+    # Tokens the provider reported for this step, when it reports them.
+    usage: TokenUsage | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_missing_usage(self, handler):
+        # Steps without token counts keep the shape they had before usage existed.
+        data = handler(self)
+        if data.get("usage") is None:
+            data.pop("usage", None)
+        return data
 
 
 class WorkflowStepEvent(BaseModel):
@@ -118,37 +128,38 @@ def system_prompt(base: str, skills: list[Skill], instructions: str = "") -> str
     return "\n\n".join(sections)
 
 
-async def call_ollama(call: AgentCall, base_system: str, prompt: str) -> str:
+async def call_model(call: AgentCall, base_system: str, prompt: str) -> Completion:
+    provider = get_provider(call.provider)
     return await asyncio.to_thread(
-        generate_draft,
-        prompt,
+        provider.complete,
         system=system_prompt(base_system, call.skills, call.instructions),
+        prompt=prompt,
         model=call.model,
         timeout=call.timeout_seconds,
     )
 
 
-async def write_draft(call: AgentCall, brief: str) -> str | None:
-    """Draft with Ollama, or return None so the registered agent drafts instead."""
-    if call.provider != OLLAMA_PROVIDER:
+async def write_draft(call: AgentCall, brief: str) -> Completion | None:
+    """Draft with a model, or return None so the registered agent drafts instead."""
+    if call.provider == SIMULATED_PROVIDER:
         return None
-    return await call_ollama(call, COPYWRITER_SYSTEM, brief)
+    return await call_model(call, COPYWRITER_SYSTEM, brief)
 
 
 async def review_draft(
     provider: str, brief: str, draft: str, context: ReviewContext
-) -> str:
-    if provider == OLLAMA_PROVIDER:
-        prompt = f"Brief:\n{brief}\n\nDraft:\n{draft}"
-        if context.stats is not None:
-            stats = context.stats
-            prompt += (
-                f"\n\nDraft statistics: {stats.words} words, "
-                f"{stats.characters} characters, {stats.lines} lines."
-            )
-        call = context.call or AgentCall(provider=provider, skills=context.skills)
-        return await call_ollama(call, REVIEWER_SYSTEM, prompt)
-    return "Sample review (not AI-generated)."
+) -> Completion | str:
+    if provider == SIMULATED_PROVIDER:
+        return "Sample review (not AI-generated)."
+    prompt = f"Brief:\n{brief}\n\nDraft:\n{draft}"
+    if context.stats is not None:
+        stats = context.stats
+        prompt += (
+            f"\n\nDraft statistics: {stats.words} words, "
+            f"{stats.characters} characters, {stats.lines} lines."
+        )
+    call = context.call or AgentCall(provider=provider, skills=context.skills)
+    return await call_model(call, REVIEWER_SYSTEM, prompt)
 
 
 def run_provider(calls: list[AgentCall]) -> str:
@@ -185,6 +196,7 @@ async def run_copy_review(
         for agent, profile in profiles.items()
     }
     tool_uses: dict[str, list[ToolUse]] = {agent: [] for agent in profiles}
+    usage: dict[str, TokenUsage | None] = {}
     draft_stats: list[TextStatsOutput] = []
 
     def emit(task_id: str, status: str, **details) -> None:
@@ -221,10 +233,13 @@ async def run_copy_review(
 
     async def write(context: TaskContext) -> str:
         try:
-            draft = await write_draft(calls["copywriter"], context.input)
-            if draft is None:
+            completion = await write_draft(calls["copywriter"], context.input)
+            if completion is None:
                 draft = (await copywriter.run(context.input)).draft
-        except OllamaError as exc:
+            else:
+                draft = completion.text
+                usage["copywriter"] = completion.usage
+        except ProviderError as exc:
             raise TaskError from exc
         if cancelled():
             # The draft will be discarded, so the tool is not used.
@@ -236,7 +251,7 @@ async def run_copy_review(
 
     async def review(context: TaskContext) -> str:
         try:
-            return await review_draft(
+            review = await review_draft(
                 calls["reviewer"].provider,
                 context.input,
                 context.outputs["copywriter"],
@@ -246,8 +261,12 @@ async def run_copy_review(
                     call=calls["reviewer"],
                 ),
             )
-        except OllamaError as exc:
+        except ProviderError as exc:
             raise TaskError from exc
+        if isinstance(review, Completion):
+            usage["reviewer"] = review.usage
+            return review.text
+        return review
 
     def cancelled() -> bool:
         return cancellation is not None and cancellation.is_set()
@@ -270,6 +289,7 @@ async def run_copy_review(
             if result.status == "skipped"
             else list(profiles[result.task_id].skills),
             tools=tool_uses[result.task_id],
+            usage=usage.get(result.task_id),
         )
         for result in results
     ]

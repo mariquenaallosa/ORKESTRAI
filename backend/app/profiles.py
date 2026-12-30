@@ -2,8 +2,16 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
+from app.providers import PROVIDER_IDS
 from app.skills import SKILL_NAME_PATTERN, Skill, SkillRegistry
 
 NonEmpty = Annotated[
@@ -15,16 +23,17 @@ AgentId = Annotated[str, StringConstraints(pattern=SKILL_NAME_PATTERN, max_lengt
 ModelName = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
 ]
-Provider = Literal["simulated", "ollama"]
-PROVIDERS: tuple[Provider, ...] = ("simulated", "ollama")
+Provider = Literal["simulated", "ollama", "openai-compatible"]
+PROVIDERS: tuple[Provider, ...] = ("simulated", "ollama", "openai-compatible")
+assert PROVIDERS == PROVIDER_IDS
 AgentStatus = Literal["active", "disabled"]
 
 
 class AgentLimits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    # Stored for each agent; the timeout applies to provider calls, while
-    # retries are recorded but not applied yet.
+    # The timeout applies to each provider call; retries repeat a call that
+    # failed with a provider error.
     max_retries: Annotated[int, Field(ge=0, le=5)] = 0
     timeout_seconds: Annotated[int, Field(ge=1, le=3600)] = 90
 
@@ -46,6 +55,13 @@ class AgentProfile(BaseModel):
     limits: AgentLimits = AgentLimits()
     status: AgentStatus = "active"
     version: Annotated[int, Field(ge=1)] = 1
+
+    @model_validator(mode="after")
+    def check_model(self) -> "AgentProfile":
+        # OpenAI-compatible servers have no default model to fall back on.
+        if self.provider == "openai-compatible" and self.model is None:
+            raise ValueError("An openai-compatible agent needs a model.")
+        return self
 
     @property
     def granted_permissions(self) -> frozenset[str]:
