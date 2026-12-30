@@ -10,7 +10,10 @@ describe('DashboardPage', () => {
       if (url === '/api/health') return json({ status: 'ok' })
       if (url === '/api/agents') return json([{ id: 'copywriter', provider: 'simulated' }])
       if (url === '/api/workflows/copy-review/runs') {
-        return json([{ run_id: 'run-1', status: 'cancelled', provider: 'simulated' }])
+        return json([
+          { run_id: 'run-1', status: 'cancelled', provider: 'simulated' },
+          { run_id: 'run-2', status: 'interrupted', provider: 'unknown' },
+        ])
       }
     })
 
@@ -20,6 +23,13 @@ describe('DashboardPage', () => {
     expect(await screen.findByText('copywriter')).toBeInTheDocument()
     const run = (await screen.findByText('run-1')).closest('li')!
     expect(within(run).getByText('cancelled')).toBeInTheDocument()
+    expect(within(run).queryByRole('link')).not.toBeInTheDocument()
+    const interrupted = screen.getByText('run-2').closest('li')!
+    expect(within(interrupted).getByText('interrupted')).toBeInTheDocument()
+    expect(within(interrupted).getByRole('link', { name: 'Open to resume' })).toHaveAttribute(
+      'href',
+      '/control?run=run-2',
+    )
   })
 
   it('shows the backend as offline and the API error when it cannot be reached', async () => {

@@ -2,7 +2,7 @@ export const API_BASE = '/api'
 
 export type Agent = { id: string; provider: string }
 
-export type RunStatus = 'completed' | 'failed' | 'cancelled'
+export type RunStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted'
 
 export type StepStatus = 'completed' | 'failed' | 'skipped' | 'cancelled'
 
@@ -30,6 +30,13 @@ export type WorkflowStep = {
   output?: string | null
   skills: string[]
   tools: ToolUse[]
+  /** Tokens the provider reported; absent when it reported none. */
+  usage?: TokenUsage
+}
+
+export type TokenUsage = {
+  prompt_tokens: number | null
+  completion_tokens: number | null
 }
 
 export type WorkflowRun = {
@@ -52,6 +59,9 @@ export type WorkflowStepEvent = {
     | StepStatus
     | 'started'
     | 'progress'
+    | 'retrying'
+    | 'interrupted'
+    | 'resumed'
     | 'tool_completed'
     | 'tool_denied'
     | 'tool_failed'
@@ -163,7 +173,7 @@ export type SkillCatalog = {
   issues: { id: string; error: string }[]
 }
 
-export const PROVIDERS = ['simulated', 'ollama'] as const
+export const PROVIDERS = ['simulated', 'ollama', 'openai-compatible'] as const
 export type Provider = (typeof PROVIDERS)[number]
 
 export type AgentLimits = { max_retries: number; timeout_seconds: number }
@@ -453,6 +463,11 @@ export function startCopyReviewRun(brief: string): Promise<{ run_id: string }> {
 
 export function cancelCopyReviewRun(runId: string): Promise<void> {
   return cancelRun('copy-review', runId)
+}
+
+/** Resumes an interrupted run from its last checkpointed step. */
+export function resumeRun(workflow: WorkflowId, runId: string): Promise<{ run_id: string }> {
+  return request(`${runPath(workflow, runId)}/resume`, { method: 'POST' })
 }
 
 export function startReelRun(brief: ReelBrief): Promise<{ run_id: string }> {

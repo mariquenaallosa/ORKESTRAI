@@ -1,6 +1,7 @@
 import { useMutation } from '@tanstack/react-query'
 import { Play } from 'lucide-react'
 import { type FormEvent, useState } from 'react'
+import { useSearchParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -11,7 +12,9 @@ import { startCopyReviewRun } from '@/lib/api'
 export function ControlCenterPage() {
   const [brief, setBrief] = useState('')
   const start = useMutation({ mutationFn: startCopyReviewRun })
-  const runId = start.data?.run_id
+  // ?run=<id> opens an earlier run, such as an interrupted one to resume.
+  const [searchParams] = useSearchParams()
+  const runId = start.data?.run_id ?? searchParams.get('run')
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

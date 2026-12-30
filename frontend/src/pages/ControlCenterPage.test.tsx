@@ -130,6 +130,77 @@ describe('ControlCenterPage', () => {
     expect(screen.queryByRole('button', { name: /Cancel/ })).not.toBeInTheDocument()
   })
 
+  it('opens an interrupted run and resumes it', async () => {
+    let resumed = false
+    const calls = fakeBackend(({ url, method }) => {
+      if (url === `${RUNS}/${RUN_ID}/resume` && method === 'POST') {
+        resumed = true
+        return json({ run_id: RUN_ID }, 202)
+      }
+      if (url === `${RUNS}/${RUN_ID}/events/stream`) {
+        const interrupted = [
+          { id: 1, data: event('copywriter', 'started') },
+          { id: 2, data: event('copywriter', 'completed') },
+          { id: 3, data: event('reviewer', 'started') },
+          { id: 4, data: event('workflow', 'interrupted') },
+        ]
+        return eventStream(
+          resumed
+            ? [
+                ...interrupted,
+                { id: 5, data: event('workflow', 'resumed') },
+                { id: 6, data: event('reviewer', 'started') },
+                { id: 7, data: event('reviewer', 'completed') },
+              ]
+            : interrupted,
+        )
+      }
+      if (url === `${RUNS}/${RUN_ID}`) {
+        const draft = {
+          agent: 'copywriter',
+          status: 'completed',
+          output: 'Fresh coffee, every week.',
+          skills: [],
+          tools: [],
+          usage: { prompt_tokens: 12, completion_tokens: 5 },
+        }
+        return json(
+          resumed
+            ? {
+                run_id: RUN_ID,
+                provider: 'mixed',
+                status: 'completed',
+                steps: [
+                  draft,
+                  {
+                    agent: 'reviewer',
+                    status: 'completed',
+                    output: 'Clear.',
+                    skills: [],
+                    tools: [],
+                  },
+                ],
+              }
+            : { run_id: RUN_ID, provider: 'unknown', status: 'interrupted', steps: [draft] },
+        )
+      }
+      if (url === RUNS) return json([])
+    })
+    const user = userEvent.setup()
+    renderApp(`/control?run=${RUN_ID}`)
+
+    expect(await screen.findByText('Run interrupted')).toBeInTheDocument()
+    expect(screen.getByText('Tokens: 12 in, 5 out')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Resume' }))
+
+    expect(await screen.findByText('Clear.')).toBeInTheDocument()
+    expect(screen.queryByText('Run interrupted')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+    const events = screen.getByRole('region', { name: 'Events' })
+    expect(within(events).getByText('resumed')).toBeInTheDocument()
+    expect(calls.filter((call) => call.url.endsWith('/resume'))).toHaveLength(1)
+  })
+
   it('shows the API error when the run cannot start', async () => {
     fakeBackend(({ url }) => {
       if (url === `${RUNS}/background`) {

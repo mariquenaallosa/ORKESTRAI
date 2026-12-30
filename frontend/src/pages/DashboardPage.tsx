@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
+import { Link } from 'react-router'
 
 import { RunStatusBadge } from '@/components/RunStatusBadge'
 import { Badge } from '@/components/ui/badge'
@@ -96,6 +97,14 @@ export function DashboardPage() {
                   <span className="flex items-center gap-2">
                     <Badge variant="outline">{run.provider}</Badge>
                     <RunStatusBadge status={run.status} />
+                    {run.status === 'interrupted' && (
+                      <Link
+                        to={`/control?run=${encodeURIComponent(run.run_id)}`}
+                        className="text-xs underline"
+                      >
+                        Open to resume
+                      </Link>
+                    )}
                   </span>
                 </li>
               ))}
