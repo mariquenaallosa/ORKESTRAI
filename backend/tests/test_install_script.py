@@ -46,6 +46,7 @@ def install(folder, cwd=REPO, script=SCRIPT):
         capture_output=True,
         text=True,
         timeout=30,
+        check=False,
     )
 
 

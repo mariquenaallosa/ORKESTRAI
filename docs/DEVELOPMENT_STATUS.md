@@ -254,3 +254,26 @@ Not included yet: cloud providers (they need credentials and explicit
 authorization), token streaming, MCP servers and model-driven tool calling,
 parallel and conditional nodes, resuming create-reel runs, resuming a saved
 workflow from the editor, and recovery across several server processes.
+
+## Phase 14: Optimization and distribution
+
+`bash scripts/install.sh` checks uv, Python 3.12, Node.js, and npm, then
+installs everything inside the checkout and builds the frontend.
+`python -m app.launcher` serves the built frontend and the API (under `/api`)
+from one server on loopback and opens the browser; it refuses hosts off
+loopback. The development setup with Vite is unchanged.
+
+`python -m app.backup create | list | restore` backs up the database (with
+SQLite's backup API, safe while the server runs), `config/`, `clients/`, and
+copywriter results, and optionally rendered videos. A restore refuses while a
+server holds the server lock, needs `--confirm`, and backs up the current state
+first. See [Install and run ORKESTRAI](INSTALL.md).
+
+A benchmark (`backend/scripts/benchmark.py`) measured run listings with 10,000
+runs; migration `0008` adds an index that halves their database time. Gzip was
+measured and left out: on loopback it costs more than it saves. Packaging with
+Tauri was evaluated, not built. See [ADR 0011](adr/0011-distribution.md).
+
+Not included yet: a desktop app or installer packages, Windows support for
+restores, scheduled or off-machine backups, and backup encryption.
+

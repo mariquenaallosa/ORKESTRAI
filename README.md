@@ -4,6 +4,25 @@ A local-first platform for building and supervising AI agent workflows.
 
 **Developed by Mariquena Allosa**
 
+## Install and open ORKESTRAI
+
+To use ORKESTRAI, install it once and open it with one command:
+
+```sh
+bash scripts/install.sh
+cd backend
+uv run --locked python -m app.launcher
+```
+
+The launcher serves the built frontend at `http://127.0.0.1:8000/` and the API
+under `http://127.0.0.1:8000/api/`. In that mode, add `/api` to the API URLs in
+this README, for example `http://127.0.0.1:8000/api/health`. See
+[Install and run ORKESTRAI](docs/INSTALL.md) for options, backups, restores,
+and updates.
+
+The sections below describe the development setup, with the API at the root of
+port 8000 and the Vite dev server on port 5173.
+
 ## Run the backend
 
 Requires Python 3.12 and uv. From the repository root:
@@ -47,6 +66,13 @@ From `backend/`:
 uv run --locked pytest
 uv run --locked ruff check .
 uv run --locked ruff format --check .
+```
+
+To measure run listings, event reads, and event streams on a throwaway
+database with 10,000 runs (nothing in `data/` is touched):
+
+```sh
+uv run --locked python -m scripts.benchmark
 ```
 
 From `frontend/`:
