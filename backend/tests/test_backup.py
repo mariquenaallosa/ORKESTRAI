@@ -261,6 +261,8 @@ VALID = {"format": 1, "revision": "0007", "database": False, "sections": ["clien
         ({"clients/../../escape.txt": "x"}, VALID, "unexpected entry"),
         ({"/etc/escape.txt": "x"}, VALID, "unexpected entry /etc/escape.txt"),
         ({"config/teams/a.yaml": "x"}, VALID, "unexpected entry config/teams/a.yaml"),
+        ({"clients//tmp/escape.txt": "x"}, VALID, "unexpected entry clients//tmp"),
+        ({"clients/./a.yaml": "x"}, VALID, "unexpected entry clients/./a.yaml"),
     ],
 )
 def test_an_invalid_archive_is_refused_without_changes(
@@ -331,3 +333,34 @@ def test_sections_point_at_the_live_folders():
         "clients": clients.CLIENTS_DIR,
         "data/productions": tools.PRODUCTIONS_DIR,
     }
+
+
+def test_a_double_slash_entry_never_writes_outside_the_folders(tmp_path, capsys):
+    target = tmp_path / "outside" / "escape.txt"
+    archive = tmp_path / "forged.zip"
+    write_archive(archive, {f"clients/{target}": "x"}, VALID)
+
+    code, _, err = run(["restore", str(archive), "--confirm"], capsys)
+
+    assert code == 1
+    assert "unexpected entry" in err
+    assert not target.exists()
+
+
+def test_a_restore_that_fails_half_way_names_the_archive_to_undo_it(
+    clients_dir, monkeypatch, capsys
+):
+    assert run(["create"], capsys)[0] == 0
+    [archive] = backup.list_backups()
+
+    def broken(*_args):
+        raise PermissionError("Permission denied: 'clients'")
+
+    monkeypatch.setattr(backup, "replace_folder", broken)
+
+    code, _, err = run(["restore", archive.name, "--confirm"], capsys)
+
+    assert code == 1
+    [previous] = [path for path in backup.list_backups() if path != archive]
+    assert "The restore stopped half way: Permission denied" in err
+    assert f"restore {previous.name} --confirm" in err

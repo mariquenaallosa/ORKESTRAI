@@ -95,7 +95,8 @@ failure. Backups are not encrypted, so keep them as private as the data itself.
 
 Before replacing anything, the restore backs up the current state to a new
 archive ending in `-before-restore.zip`. To undo a restore, restore that
-archive.
+archive. If a restore stops half way, for example on a
+full disk, it prints the command that restores that archive.
 
 A restore replaces the database and every folder the backup holds. Rendered
 videos are replaced only when the backup includes them. A backup made by a

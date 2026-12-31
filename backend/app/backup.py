@@ -21,7 +21,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import IO
 
 from alembic.script import ScriptDirectory
@@ -172,8 +172,10 @@ def known_revision(revision: str) -> bool:
 
 def entry_section(name: str, manifest_sections: list[str]) -> str | None:
     """The section an archive entry restores into, or None when it is unsafe."""
-    path = PurePosixPath(name)
-    if path.is_absolute() or ".." in path.parts or "\\" in name:
+    # Check the raw parts: PurePosixPath would collapse "a//b" and hide an
+    # absolute path after the section prefix.
+    parts = name.split("/")
+    if "\\" in name or any(part in ("", ".", "..") for part in parts):
         return None
     for section in manifest_sections:
         if name.startswith(section + "/") and name != section + "/":
@@ -232,6 +234,9 @@ def replace_folder(target: Path, archive: zipfile.ZipFile, section: str) -> None
         if not info.filename.startswith(section + "/"):
             continue
         destination = incoming / info.filename.removeprefix(section + "/")
+        # read_manifest already refused unsafe names; never write outside anyway.
+        if not destination.resolve().is_relative_to(incoming.resolve()):
+            raise BackupError(f"unexpected entry {info.filename}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         with archive.open(info) as source, destination.open("wb") as file:
             shutil.copyfileobj(source, file)
@@ -274,14 +279,23 @@ def restore(value: str, confirm: bool, out: IO[str]) -> int:
                 label="before-restore",
             )
             print(f"Saved the current state to {previous}.", file=out)
-            if manifest["database"]:
-                with tempfile.TemporaryDirectory(dir=backups_dir()) as scratch:
-                    copy = Path(archive.extract(DATABASE_ENTRY, scratch))
-                    api.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-                    copy_database(copy, api.DATABASE_PATH)
-            folders = sections(include_productions=True)
-            for section in manifest["sections"]:
-                replace_folder(folders[section], archive, section)
+            try:
+                if manifest["database"]:
+                    with tempfile.TemporaryDirectory(dir=backups_dir()) as scratch:
+                        copy = Path(archive.extract(DATABASE_ENTRY, scratch))
+                        api.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                        copy_database(copy, api.DATABASE_PATH)
+                folders = sections(include_productions=True)
+                for section in manifest["sections"]:
+                    replace_folder(folders[section], archive, section)
+            except (OSError, sqlite3.Error, BackupError) as error:
+                raise BackupError(
+                    f"The restore stopped half way: {error}\n"
+                    "Some data may already be replaced. To go back to the state "
+                    "before this restore, fix the cause and run:\n"
+                    "  uv run --locked python -m app.backup restore "
+                    f"{previous.name} --confirm"
+                ) from None
     print(f"Restored {path}.", file=out)
     return 0
 

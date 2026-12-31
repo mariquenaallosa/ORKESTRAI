@@ -32,7 +32,8 @@ build it stops with a message instead of serving an API with no UI.
 **Install.** `scripts/install.sh` checks uv, Python 3.12 (through
 `uv python find`, so it never downloads one silently), the Node.js versions
 the `engines` fields accept, and npm. It then runs `uv sync --locked`,
-`npm ci`, and `npm run build` inside the checkout. Nothing is installed
+`npm ci` and `npm run build` for the frontend, and `npm ci` for the video
+studio, inside the checkout. Nothing is installed
 globally; a missing FFmpeg is only a note, because only rendering needs it.
 
 **Backups.** `python -m app.backup` writes a zip with a manifest (format,
@@ -44,11 +45,13 @@ so backing up needs no downtime.
 
 A restore validates the whole archive first: the manifest format, a database
 revision this code knows, and every entry under a folder the manifest lists,
-with no absolute paths or `..`. It then needs `--confirm`, refuses while a
+with no absolute paths, empty or `.` parts, or `..`; no file is ever written outside its folder. It then needs `--confirm`, refuses while a
 server runs, and backs up the current state before replacing anything. The
 database is restored through the backup API into the live file, so a stale
 write-ahead log can never apply to the restored data. Each folder is rebuilt
-beside the original and swapped in.
+beside the original and swapped in. The restore as a whole is not atomic: if
+it stops half way, it says so and names the before-restore archive that
+undoes it.
 
 To know whether a server runs, every server holds `data/server.lock` with a
 shared `flock` for its lifetime, and a restore asks for it exclusively without
