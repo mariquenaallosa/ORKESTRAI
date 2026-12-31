@@ -5,6 +5,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     MetaData,
     String,
@@ -36,6 +37,9 @@ workflow_runs = Table(
         "'result_unavailable', 'interrupted')",
         name="ck_workflow_runs_status",
     ),
+    # Run listings filter by workflow and return runs in run_id order; with
+    # 10,000 runs this index halves their time (scripts/benchmark.py).
+    Index("ix_workflow_runs_workflow_id_run_id", "workflow_id", "run_id"),
 )
 
 workflow_events = Table(

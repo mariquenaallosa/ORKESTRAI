@@ -85,7 +85,7 @@ def test_create_saves_the_database_config_clients_and_runs(
         "clients/aldisco/client.yaml",
     } <= names
     assert manifest["format"] == 1
-    assert manifest["revision"] == "0007"
+    assert manifest["revision"] == "0008"
     assert manifest["sections"] == [
         "data/runs",
         "config/agents",

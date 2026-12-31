@@ -20,7 +20,7 @@ RUNS = "/workflows/copy-review/runs"
 def test_migrations_create_the_schema_the_models_describe():
     with main.database().connect() as connection:
         context = MigrationContext.configure(connection)
-        assert context.get_current_revision() == "0007"
+        assert context.get_current_revision() == "0008"
         assert compare_metadata(context, metadata) == []
 
 
@@ -102,7 +102,7 @@ def test_upgrading_a_0001_database_keeps_its_runs_and_events(tmp_path):
 
     with engine.connect() as connection:
         context = MigrationContext.configure(connection)
-        assert context.get_current_revision() == "0007"
+        assert context.get_current_revision() == "0008"
         assert compare_metadata(context, metadata) == []
     run = storage.get_run(engine, "0b0e9f3a-1111-4222-8333-944455556666")
     assert run.status == "completed"
@@ -419,7 +419,7 @@ def test_a_failed_0007_upgrade_can_be_retried(tmp_path):
 
     with engine.connect() as connection:
         context = MigrationContext.configure(connection)
-        assert context.get_current_revision() == "0007"
+        assert context.get_current_revision() == "0008"
         assert (
             connection.execute(text("SELECT count(*) FROM workflow_events")).scalar()
             == 1
@@ -428,4 +428,56 @@ def test_a_failed_0007_upgrade_can_be_retried(tmp_path):
             text("SELECT name FROM sqlite_master WHERE name LIKE '_workflow_events%'")
         ).all()
         assert leftovers == []
+    engine.dispose()
+
+
+def test_run_listing_index_migration_both_ways(tmp_path):
+    from alembic import command
+    from alembic.config import Config
+
+    from app.database import ALEMBIC_DIR, create_database_engine
+
+    engine = create_database_engine(tmp_path / "index.db")
+    config = Config()
+    config.set_main_option("script_location", str(ALEMBIC_DIR))
+
+    def indexes(connection):
+        return {
+            row[0]
+            for row in connection.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'index'")
+            )
+        }
+
+    def plan(connection):
+        return " ".join(
+            row[3]
+            for row in connection.execute(
+                text(
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM workflow_runs "
+                    "WHERE workflow_id = 'copy-review' ORDER BY run_id"
+                )
+            )
+        )
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0007")
+        connection.execute(
+            text(
+                "INSERT INTO workflow_runs (run_id, workflow_id, brief, status, "
+                "created_at) VALUES ('0b0e9f3a-1111-4222-8333-944455558888', "
+                "'copy-review', 'Brief', 'completed', '2026-12-24 10:00:00')"
+            )
+        )
+
+        command.upgrade(config, "0008")
+        assert "ix_workflow_runs_workflow_id_run_id" in indexes(connection)
+        assert "INDEX ix_workflow_runs_workflow_id_run_id" in plan(connection)
+
+        command.downgrade(config, "0007")
+        assert "ix_workflow_runs_workflow_id_run_id" not in indexes(connection)
+        assert (
+            connection.execute(text("SELECT count(*) FROM workflow_runs")).scalar() == 1
+        )
     engine.dispose()
