@@ -4,6 +4,30 @@ A local-first platform for building and supervising AI agent workflows.
 
 **Developed by Mariquena Allosa**
 
+## Engineering overview
+
+ORKESTRAI is a personal engineering project exploring local AI orchestration, reproducible workflows and human supervision. Its default simulated provider lets developers exercise the workflow without an LLM or API key.
+
+- **Orchestration:** dependency validation, scheduling, execution and supervision of agent tasks.
+- **Model adapters:** simulated, Ollama and local OpenAI-compatible providers.
+- **Observability:** persistent run and step events, resumable Server-Sent Events and cancellation.
+- **Storage:** SQLite, SQLAlchemy and Alembic migrations.
+- **Interface:** React, TypeScript, Vite and a workflow control center.
+- **Engineering practices:** automated tests, linting, type checks and documented architecture decisions.
+
+```mermaid
+flowchart LR
+    UI[React control center] --> API[FastAPI]
+    API --> O[Workflow orchestrator]
+    O --> P[Local model adapters]
+    O --> S[(SQLite run history)]
+    S --> E[SSE event stream]
+    E --> UI
+```
+
+Start with the [installation guide](docs/INSTALL.md), then explore the [development status](docs/DEVELOPMENT_STATUS.md) and [architecture decision records](docs/adr/). This is a local-first project, not a claim of a hosted production service.
+
+
 ## Install and open ORKESTRAI
 
 To use ORKESTRAI, install it once and open it with one command:
