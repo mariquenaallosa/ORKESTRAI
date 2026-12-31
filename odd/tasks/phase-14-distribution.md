@@ -30,7 +30,7 @@ Approved scope (proposal accepted with "si", 2026-12-31). Acceptance criteria qu
 - [x] T2 S2 launcher `app/launcher.py` · inline · 6f29cb6
 - [x] T3 S4 backup create/list/restore with a server lock · inline · Risk item 1 (own commit) · (this commit; RED: restore succeeded while a server ran when the lifespan lock was removed)
 - [x] T4 S5 benchmark, then measured optimizations · inline · Risk item 1 (migration 0008, index only) · (this commit)
-- [ ] T5 S3 `scripts/install.sh` · inline · Risk item 5
+- [x] T5 S3 `scripts/install.sh` · inline · Risk item 5 · (this commit)
 - [ ] T6 S6/S7 ADR 0011, INSTALL.md, README, DEVELOPMENT_STATUS · inline
 
 ## Log
