@@ -26,9 +26,9 @@ Approved scope (proposal accepted with "si", 2026-12-31). Acceptance criteria qu
 
 ## Tasks
 
-- [x] T1 S1 root app `app/serve.py`: API at `/api`, SPA fallback, hashed asset cache · inline · (this commit)
-- [x] T2 S2 launcher `app/launcher.py` · inline · (this commit)
-- [ ] T3 S4 backup create/list/restore with a server lock · inline · Risk item 1 (own commit)
+- [x] T1 S1 root app `app/serve.py`: API at `/api`, SPA fallback, hashed asset cache · inline · 6f29cb6
+- [x] T2 S2 launcher `app/launcher.py` · inline · 6f29cb6
+- [x] T3 S4 backup create/list/restore with a server lock · inline · Risk item 1 (own commit) · (this commit; RED: restore succeeded while a server ran when the lifespan lock was removed)
 - [ ] T4 S5 benchmark, then measured optimizations · inline
 - [ ] T5 S3 `scripts/install.sh` · inline · Risk item 5
 - [ ] T6 S6/S7 ADR 0011, INSTALL.md, README, DEVELOPMENT_STATUS · inline

@@ -29,6 +29,7 @@ from app import (
     captions,
     clients,
     providers,
+    server_lock,
     social,
     storage,
     teams,
@@ -94,12 +95,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     publishing = asyncio.create_task(
         social_scheduler.run_forever(database, event_bus.notify)
     )
-    try:
-        yield
-    finally:
-        publishing.cancel()
-        with suppress(asyncio.CancelledError):
-            await publishing
+    # Tells a backup restore that this server is running.
+    with server_lock.shared(DATABASE_PATH.parent):
+        try:
+            yield
+        finally:
+            publishing.cancel()
+            with suppress(asyncio.CancelledError):
+                await publishing
 
 
 app = FastAPI(title="ORKESTRAI", version="0.1.0a0", lifespan=lifespan)
